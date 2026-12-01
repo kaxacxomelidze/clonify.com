@@ -268,7 +268,8 @@ function navigationRuntime(CFG) {
       return lookup(url.searchParams.get('route') || '/', url.hash);
     }
     if (sameApi && /^\/(api|_assets|share)\//.test(url.pathname)) return { kind: 'native' };
-    var sameSite = sameApi || (targetHost && bareHost(url.host) === targetHost);
+    var sameSite = sameApi || (targetHost && bareHost(url.host) === targetHost)
+      || (CFG.aliasHosts && CFG.aliasHosts.indexOf(String(url.hostname).toLowerCase()) >= 0);
     if (!sameSite) return { kind: 'external', host: url.host, href: url.href };
     return lookup(url.pathname + url.search, url.hash);
   }
@@ -387,6 +388,77 @@ function navigationRuntime(CFG) {
   }
   document.addEventListener('click', function (e) { onActivate(e, false); }, true);
   document.addEventListener('auxclick', function (e) { if (e.button === 1) onActivate(e, true); }, true);
+
+  // Which links open a cloned page? A small label beside the pointer says so before the
+  // click: "Cloned page", "Not cloned" or "External site". Dashboard previews only —
+  // never on shared pages, which visitors see as the finished site.
+  if (!isShare) {
+    (function installLinkHint() {
+      var host = null;
+      var label = null;
+      var shown = false;
+      var lastX = 0;
+      var lastY = 0;
+      function ensure() {
+        if (host && host.isConnected) return;
+        host = document.createElement('div');
+        host.setAttribute('data-clonyfy-ui', '');
+        host.style.cssText = 'position:fixed;left:0;top:0;z-index:2147483646;pointer-events:none;display:none;';
+        var root = host.attachShadow ? host.attachShadow({ mode: 'open' }) : host;
+        var style = document.createElement('style');
+        style.textContent = '.h{display:inline-flex;align-items:center;gap:6px;padding:5px 9px;border-radius:999px;'
+          + 'font:600 11px/1.2 system-ui,-apple-system,"Segoe UI",sans-serif;letter-spacing:.01em;white-space:nowrap;'
+          + 'color:#fff;box-shadow:0 6px 18px rgba(0,0,0,.28);border:1px solid rgba(255,255,255,.16)}'
+          + '.h.ok{background:#0b7a4b}.h.no{background:rgba(24,24,27,.94)}'
+          + '.h:before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.85}'
+          + '.h.no:before{background:#f59e0b;opacity:1}';
+        label = document.createElement('span');
+        label.className = 'h';
+        root.appendChild(style);
+        root.appendChild(label);
+        (document.body || document.documentElement).appendChild(host);
+      }
+      function place() {
+        if (!shown || !host) return;
+        var w = host.offsetWidth || 120;
+        var h = host.offsetHeight || 24;
+        var x = Math.min(lastX + 14, window.innerWidth - w - 6);
+        var y = lastY + 18 + h > window.innerHeight ? lastY - h - 10 : lastY + 18;
+        host.style.transform = 'translate(' + Math.max(6, x) + 'px,' + Math.max(6, y) + 'px)';
+      }
+      function hide() {
+        shown = false;
+        if (host) host.style.display = 'none';
+      }
+      document.addEventListener('mouseover', function (e) {
+        var link = linkFromEvent(e);
+        var d = link ? classify(link.href) : null;
+        var text = !d ? '' : d.kind === 'cloned' ? 'Cloned page'
+          : d.kind === 'missing' ? 'Not cloned'
+          : d.kind === 'external' ? 'External site' : '';
+        if (!text) { hide(); return; }
+        try {
+          ensure();
+          label.className = 'h ' + (d.kind === 'cloned' ? 'ok' : 'no');
+          label.textContent = text;
+          host.style.display = 'block';
+          shown = true;
+          lastX = e.clientX;
+          lastY = e.clientY;
+          place();
+        } catch (err) { /* ignore */ }
+      }, true);
+      document.addEventListener('mousemove', function (e) {
+        if (!shown) return;
+        lastX = e.clientX;
+        lastY = e.clientY;
+        place();
+      }, { capture: true, passive: true });
+      document.addEventListener('mouseleave', hide, true);
+      window.addEventListener('scroll', hide, { passive: true });
+      window.addEventListener('blur', hide);
+    })();
+  }
 
   document.addEventListener('submit', function (e) {
     var form = e.target;
@@ -542,6 +614,14 @@ function interactionRuntime() {
       el.style.setProperty('height', 'auto', 'important');
       el.style.setProperty('overflow', 'visible', 'important');
     }
+    // Drawers wait off-screen (translate-x-full) and slide in when opened.
+    r = el.getBoundingClientRect();
+    var offscreen = r.right <= 1 || r.bottom <= 1 || r.left >= window.innerWidth - 1;
+    if (!offscreen && el.offsetParent && el.offsetParent !== document.body) {
+      var pr = el.offsetParent.getBoundingClientRect();
+      offscreen = r.left >= pr.right - 1 || r.right <= pr.left + 1;
+    }
+    if (offscreen && cs.transform && cs.transform !== 'none') el.style.setProperty('transform', 'none', 'important');
   }
   function conceal(el) {
     if (!el) return;
@@ -621,8 +701,40 @@ function interactionRuntime() {
   }
   /* Floating-UI panels carry absolute coordinates from the live capture (often
      from a scrolled/transformed page) — re-anchor them under the current menu root. */
+  /**
+   * The element a recorded floating panel was anchored to. Navigation menus often anchor
+   * to the whole bar, not the hovered button (stripe.com: --anchor-width 1262px for a 91px
+   * "Developers" button). Re-anchoring to the button squeezed the menu into a narrow strip.
+   */
+  function recordedAnchor(el, trigger) {
+    var st = el.getAttribute('style') || '';
+    var aw = parseFloat((/--anchor-width:\s*([\d.]+)px/.exec(st) || [])[1]);
+    var ah = parseFloat((/--anchor-height:\s*([\d.]+)px/.exec(st) || [])[1]);
+    var tr = trigger.getBoundingClientRect();
+    var navMenu = /navigation-?menu|NavigationMenu/.test(String(el.className || ''));
+    if (!(aw > 0) || aw <= tr.width * 1.6 + 20) {
+      // Recorded against the button. For a navigation menu that was itself a capture glitch
+      // (older clones): its panel belongs under the menu bar.
+      if (navMenu) {
+        var bar = trigger.closest('nav, [role="navigation"], [role="menubar"]');
+        if (bar && bar.getBoundingClientRect().width > tr.width * 3) return bar;
+      }
+      return trigger;
+    }
+    var best = null;
+    var bestScore = Infinity;
+    for (var p = trigger.parentElement, depth = 0; p && p !== document.body && depth < 12; p = p.parentElement, depth++) {
+      var r = p.getBoundingClientRect();
+      if (r.width <= tr.width * 1.5) continue;
+      var score = Math.abs(r.width - aw) / aw + (ah > 0 ? Math.abs(r.height - ah) / ah : 0);
+      if (score < bestScore) { bestScore = score; best = p; }
+    }
+    return best && bestScore < 0.6 ? best : trigger;
+  }
+
   function placeFloating(nodes, anchor) {
     if (!anchor || !anchor.getBoundingClientRect) return;
+    var trigger = anchor;
     var r = anchor.getBoundingClientRect();
     var sx = window.scrollX || window.pageXOffset || 0;
     var sy = window.scrollY || window.pageYOffset || 0;
@@ -633,15 +745,17 @@ function interactionRuntime() {
       if (node.getAttribute && /--position-y/.test(node.getAttribute('style') || '')) list.unshift(node);
       for (var i = 0; i < list.length; i++) {
         var el = list[i];
+        var a = recordedAnchor(el, trigger);
+        var ar = a.getBoundingClientRect();
         var fixed = getComputedStyle(el).position === 'fixed';
-        el.style.setProperty('--position-x', Math.round(r.left + (fixed ? 0 : sx)) + 'px');
-        el.style.setProperty('--position-y', Math.round(r.bottom + (fixed ? 0 : sy)) + 'px');
-        el.style.setProperty('--anchor-width', Math.round(r.width) + 'px');
-        el.style.setProperty('--anchor-height', Math.round(r.height) + 'px');
-        el.style.setProperty('--root-width', Math.round(r.width) + 'px');
-        el.style.setProperty('--root-height', Math.round(r.height) + 'px');
+        el.style.setProperty('--position-x', Math.round(ar.left + (fixed ? 0 : sx)) + 'px');
+        el.style.setProperty('--position-y', Math.round(ar.bottom + (fixed ? 0 : sy)) + 'px');
+        el.style.setProperty('--anchor-width', Math.round(ar.width) + 'px');
+        el.style.setProperty('--anchor-height', Math.round(ar.height) + 'px');
+        el.style.setProperty('--root-width', Math.round(ar.width) + 'px');
+        el.style.setProperty('--root-height', Math.round(ar.height) + 'px');
         el.style.setProperty('--available-width', window.innerWidth + 'px');
-        el.style.setProperty('--available-height', Math.max(0, Math.round(window.innerHeight - r.bottom)) + 'px');
+        el.style.setProperty('--available-height', Math.max(0, Math.round(window.innerHeight - ar.bottom)) + 'px');
       }
       // Panels recorded with baked top/left (e.g. remakeit language menu) ignore
       // Floating UI vars — pin them under the trigger in the current preview.
@@ -979,17 +1093,99 @@ function interactionRuntime() {
     var scope = btn.closest('header, nav, [role="banner"]') || document.body;
     var sel = 'nav, [role="dialog"], [role="menu"], [class*="menu" i], [class*="drawer" i], [class*="mobile" i], [id*="menu" i], [id*="nav" i], ul';
     var scopes = scope === document.body ? [document.body] : [scope, document.body];
+    // Score every hidden menu-like panel and take the best: the first one found was often
+    // a desktop mega-menu panel (nuts.com), not the mobile drawer the button opens.
+    var best = null;
+    var bestScore = -Infinity;
+    var seen = [];
     for (var s = 0; s < scopes.length; s++) {
       var cands = scopes[s].querySelectorAll(sel);
       for (var i = 0; i < cands.length; i++) {
         var c = cands[i];
+        if (seen.indexOf(c) >= 0) continue;
+        seen.push(c);
         if (c === btn || c.contains(btn) || btn.contains(c)) continue;
-        if (c.querySelectorAll('a[href]').length < 2) continue;
+        var links = c.querySelectorAll('a[href]').length;
+        if (links < 2) continue;
         if (!isHidden(c)) continue;
-        return c;
+        // Inside a container that is itself display:none (a desktop-only row): revealing
+        // the panel would still show nothing.
+        var blocked = false;
+        for (var p = c.parentElement; p && p !== document.body; p = p.parentElement) {
+          if (getComputedStyle(p).display === 'none') { blocked = true; break; }
+        }
+        if (blocked) continue;
+        var name = (typeof c.className === 'string' ? c.className : '') + ' ' + (c.id || '');
+        var cs = getComputedStyle(c);
+        var score = Math.min(links, 40) / 10;
+        if (/mobile|drawer|off-?canvas|side-?nav|sidebar|burger|hamburger|mobile-?menu|menu-?overlay|slide-?out/i.test(name)) score += 6;
+        if (/mega-?menu|dropdown|sub-?menu|flyout|tooltip|popover/i.test(name)) score -= 4;
+        if (cs.position === 'fixed') score += 3;
+        if (c.tagName === 'NAV' || c.getAttribute('role') === 'dialog' || c.getAttribute('role') === 'navigation') score += 1;
+        // Prefer the outermost panel: a drawer over the sub-panels inside it.
+        for (var q = c.parentElement; q && q !== document.body; q = q.parentElement) {
+          if (seen.indexOf(q) >= 0 && isHidden(q)) { score -= 3; break; }
+        }
+        if (score > bestScore) { bestScore = score; best = c; }
       }
+      if (best && s === 0 && bestScore >= 6) break;
     }
-    return null;
+    return best;
+  }
+
+  /* Controls inside an open drawer: Close, category panels and Back (no site JS). */
+  var openBurgers = [];
+  function slugOf(text) {
+    return String(text || '').toLowerCase().replace(/&/g, ' ').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  }
+  function drawerControl(btn) {
+    for (var i = openBurgers.length - 1; i >= 0; i--) {
+      var ob = openBurgers[i];
+      if (!ob.menu.isConnected || isHidden(ob.menu)) { openBurgers.splice(i, 1); continue; }
+      if (!ob.menu.contains(btn)) continue;
+      var label = String(btn.getAttribute('aria-label') || btn.getAttribute('title') || '') + ' '
+        + (typeof btn.className === 'string' ? btn.className : '') + ' ' + (btn.textContent || '').trim().slice(0, 30);
+      // A sub-panel opened inside the drawer: its Back button closes just that panel.
+      for (var s = ob.subs.length - 1; s >= 0; s--) {
+        if (ob.subs[s].contains(btn) && /\bback\b|return|previous|‹|←/i.test(label)) {
+          conceal(ob.subs[s]);
+          ob.subs.splice(s, 1);
+          return true;
+        }
+      }
+      if (/close|dismiss|×|✕/i.test(label)) {
+        for (var k = ob.subs.length - 1; k >= 0; k--) conceal(ob.subs[k]);
+        conceal(ob.menu);
+        if (burgerOpen) burgerOpen.delete(ob.btn);
+        if (ob.btn.hasAttribute('aria-expanded')) ob.btn.setAttribute('aria-expanded', 'false');
+        openBurgers.splice(i, 1);
+        return true;
+      }
+      // A category button: the hidden panel named after it ("Nuts & Seeds" →
+      // #js-mega-menu-drawer-nuts-seeds), searched inside the drawer.
+      var slug = slugOf(btn.textContent);
+      if (slug.length >= 3) {
+        var panels = ob.menu.querySelectorAll('[id], [data-panel], [data-menu], [data-drawer]');
+        for (var j = 0; j < panels.length; j++) {
+          var pnl = panels[j];
+          if (pnl.contains(btn)) continue;
+          var key = slugOf((pnl.id || '') + ' ' + (pnl.getAttribute('data-panel') || '') + ' ' + (pnl.getAttribute('data-menu') || '') + ' ' + (pnl.getAttribute('data-drawer') || ''));
+          if (key.indexOf(slug) < 0 || !pnl.querySelector('a[href]')) continue;
+          // Closed = hidden, or parked beside the drawer (translate-x-full) and clipped.
+          var mr = ob.menu.getBoundingClientRect();
+          var pr2 = pnl.getBoundingClientRect();
+          var parked = pr2.left >= mr.right - 1 || pr2.right <= mr.left + 1;
+          if (!isHidden(pnl) && !parked) continue;
+          reveal(pnl);
+          pnl.style.setProperty('pointer-events', 'auto', 'important');
+          if (parked) pnl.style.setProperty('transform', 'none', 'important');
+          ob.subs.push(pnl);
+          return true;
+        }
+      }
+      return false;
+    }
+    return false;
   }
   var burgerOpen = typeof WeakMap === 'function' ? new WeakMap() : null;
 
@@ -1001,12 +1197,21 @@ function interactionRuntime() {
     conceal(hoverOpen.sub);
     hoverOpen = null;
   }
-  function hiddenSubmenu(li) {
+  /**
+   * A hidden panel of links directly inside `li` (a menu item). With `trigger` given (a
+   * non-list menu item), the item must also hold that trigger as another child, and the
+   * panel needs a real list of links (a mega menu, not a single hidden link).
+   */
+  function hiddenSubmenu(li, trigger) {
     if (li.querySelector('[data-clonyfy-ix]')) return null;
+    var item = arguments.length > 1;
+    if (item && trigger && trigger.parentElement !== li) return null;
     for (var i = 0; i < li.children.length; i++) {
       var c = li.children[i];
+      if (c === trigger) continue;
       if (!/^(UL|OL|DIV|SECTION|NAV)$/.test(c.tagName) && c.getAttribute('role') !== 'menu') continue;
       if (!c.querySelector('a[href]')) continue;
+      if (item && c.querySelectorAll('a[href]').length < 3) continue;
       if (isHidden(c)) return c;
     }
     return null;
@@ -1020,10 +1225,21 @@ function interactionRuntime() {
       if (!hoverTimer) hoverTimer = setTimeout(function () { hoverTimer = 0; closeHover(); }, 200);
     }
     var li = t.closest('nav li, header li, [role="menubar"] > li, [role="menubar"] > [role="none"]');
+    var viaItem = false;
+    if (!li || !hiddenSubmenu(li)) {
+      // Menu items that aren't list items (nuts.com: div > button + hidden mega panel):
+      // the nearest header/nav ancestor holding the hovered trigger and a hidden panel.
+      var chrome = t.closest('header, nav, [role="banner"], [role="navigation"]');
+      if (chrome) {
+        for (var up = t, depth = 0; up && up !== chrome && depth < 5; up = up.parentElement, depth++) {
+          if (up.parentElement && hiddenSubmenu(up.parentElement, up)) { li = up.parentElement; viaItem = true; break; }
+        }
+      }
+    }
     if (!li || (hoverOpen && hoverOpen.li === li)) return;
     requestAnimationFrame(function () {
       if (!li.matches(':hover')) return;
-      var sub = hiddenSubmenu(li);
+      var sub = viaItem ? hiddenSubmenu(li, null) : hiddenSubmenu(li);
       if (!sub) return;
       closeHover();
       clearTimeout(hoverTimer);
@@ -1358,10 +1574,17 @@ function interactionRuntime() {
     // Contact us (mailto often blocked inside the preview iframe).
     if (activateContactCta(btn)) { e.preventDefault(); markHandled(e); return; }
 
+    if (drawerControl(btn)) { e.preventDefault(); markHandled(e); return; }
+
     var menu = burgerOpen ? burgerOpen.get(btn) : null;
     if (menu) {
       conceal(menu);
       burgerOpen.delete(btn);
+      for (var ob = openBurgers.length - 1; ob >= 0; ob--) {
+        if (openBurgers[ob].menu !== menu) continue;
+        for (var sp = 0; sp < openBurgers[ob].subs.length; sp++) conceal(openBurgers[ob].subs[sp]);
+        openBurgers.splice(ob, 1);
+      }
       if (btn.hasAttribute('aria-expanded')) btn.setAttribute('aria-expanded', 'false');
       e.preventDefault();
       return;
@@ -1370,6 +1593,7 @@ function interactionRuntime() {
     if (menu) {
       reveal(menu);
       if (burgerOpen) burgerOpen.set(btn, menu);
+      openBurgers.push({ btn: btn, menu: menu, subs: [] });
       if (btn.hasAttribute('aria-expanded')) btn.setAttribute('aria-expanded', 'true');
       e.preventDefault();
       return;
@@ -1858,6 +2082,9 @@ function animationRuntime() {
       var docH = Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0);
       var prog = [];
       for (var i = 0; i < anchors.length; i++) prog.push(progress(anchors[i], vh, docH));
+      var atTop = (window.scrollY || window.pageYOffset || 0) <= 2;
+      // A restored start state changes the layout others depend on (header ↔ page padding).
+      var relaid = false;
       for (var rr = 0; rr < regions.length; rr++) {
         try { swapRegion(regions[rr], snapshotAt(regions[rr].k, prog[regions[rr].a])); } catch (e) { /* ignore */ }
       }
@@ -1867,11 +2094,16 @@ function animationRuntime() {
         var v;
         if (track.once) {
           var end = track.k[track.k.length - 1];
-          var reached = onceHides(track) || p >= Math.min(end[0], ONCE_LATCH);
+          var hides = onceHides(track);
+          var reached = hides || p >= Math.min(end[0], ONCE_LATCH);
           // Before the page has loaded, images without a size make sections short and the
           // progress overshoots (nuts.com: the sticky-header padding latched at the top of
           // the page, leaving a 151px gap). Show the state, but only latch on final layout.
-          if (reached && !track.latched && (onceHides(track) || document.readyState === 'complete')) track.latched = true;
+          if (reached && !track.latched && (hides || document.readyState === 'complete')) track.latched = true;
+          // Back at the very top, the page looks as it did on load: a sticky header that
+          // turned compact while scrolling down expands again (the recorder only scrolls
+          // down, so it saw that change once). Reveals further down are off-screen here.
+          if (atTop && !hides && !reached && track.latched) { track.latched = false; relaid = true; }
           v = (track.latched || reached) ? end[1] : track.k[0][1];
         } else {
           v = valueAt(track, p);
@@ -1894,6 +2126,7 @@ function animationRuntime() {
           else target.setAttribute(track.n, v);
         } catch (e) { /* ignore */ }
       }
+      if (relaid) schedule();
     }
     function schedule() {
       if (queued) return;
@@ -2113,6 +2346,8 @@ export function buildPreviewNavigationScript(opts = {}) {
     targetOrigin: String(opts.targetOrigin || '').replace(/\/$/, ''),
     routes: Array.isArray(opts.routes) ? opts.routes.slice(0, 5000).map(String) : [],
     defaultRoute: String(opts.defaultRoute || '/'),
+    // Hosts that redirect to the site (shop.nuts.com → nuts.com): their links are its pages.
+    aliasHosts: Array.isArray(opts.aliasHosts) ? opts.aliasHosts.slice(0, 20).map((h) => String(h).toLowerCase()) : [],
   };
   const attr = mode === 'share' ? 'data-clonyfy-share-nav' : 'data-clonyfy-preview-nav';
   return `<script ${attr}>(${installToast.toString()})();(${installBlockedModal.toString()})();(${navigationRuntime.toString()})(${safeJson(config)});</script>`;

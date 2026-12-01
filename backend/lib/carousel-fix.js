@@ -256,7 +256,13 @@ function hideInactiveLayer(el, active, opts = {}) {
   }
 }
 
-function collapseStack(layers, seen) {
+function collapseStack(candidates, seen) {
+  // Only the layers actually stacked on one another are alternatives. A sibling in normal
+  // flow (stripe.com's payment card: the "Jackson Hot Yoga" header above two stacked
+  // screens) is not — counting it let it win, and both real screens were hidden.
+  const rects = candidates.map((el) => el.getBoundingClientRect());
+  const layers = candidates.filter((_, i) => rects.some((r, j) => j !== i && rectsOverlapHeavily(rects[i], r)));
+  if (layers.length < 2) return;
   // Layers moved by the recorded scroll animation (stacked cards, step panels) overlap by
   // design — they are not carousel slides; hiding them would break the animation.
   if (layers.some((el) => el.closest('[data-clonyfy-st],[data-clonyfy-sr]') || el.querySelector('[data-clonyfy-st]'))) return;
@@ -582,7 +588,14 @@ function browserCarouselFixRuntime() {
       el.style.setProperty('transform', 'none', 'important');
     }
   }
-  function collapse(layers, seen) {
+  function collapse(candidates, seen) {
+    // Only layers stacked on one another are alternatives (an in-flow header above two
+    // stacked screens is not — counting it hid both screens on stripe.com).
+    var rects = candidates.map(function (el) { return el.getBoundingClientRect(); });
+    var layers = candidates.filter(function (_, i) {
+      return rects.some(function (r, j) { return j !== i && overlap(rects[i], r); });
+    });
+    if (layers.length < 2) return;
     // Layers moved by the recorded scroll animation (stacked cards, step panels) overlap by
     // design — they are not carousel slides; hiding them would break the animation.
     for (var g = 0; g < layers.length; g++) {
@@ -820,8 +833,52 @@ function browserCarouselFixRuntime() {
       img.style.setProperty('display', 'none', 'important');
     });
   }
+  /**
+   * Clones captured before stacked layers had to overlap were cleaned too eagerly: a
+   * sibling in normal flow was hidden as an "inactive layer" (stripe.com's hero buttons,
+   * "Get started" / "Sign up with Google"). A hidden alternative always overlaps the
+   * shown one; one that overlaps no visible sibling was never an alternative — show it.
+   */
+  var unhid = typeof WeakSet === 'function' ? new WeakSet() : null;
+  function inRealCarousel(el) {
+    for (var p = el.parentElement; p && p !== document.body; p = p.parentElement) {
+      var cls = (typeof p.className === 'string' ? p.className : '').replace(/\bclonyfy-stacked-rotator\b/g, '');
+      if (/slideshow|carousel|slider|rotat|word-cycle|text-cycle|animated-text/i.test(cls)) return true;
+      if (p.hasAttribute('data-slider') || p.hasAttribute('data-carousel') || p.hasAttribute('data-text-rotat')
+        || p.hasAttribute('data-rotator') || p.hasAttribute('data-animate-text')) return true;
+      if (/carousel/i.test(p.getAttribute('aria-roledescription') || '')) return true;
+    }
+    return false;
+  }
+  function restoreLoneLayers() {
+    document.querySelectorAll('[aria-hidden="true"][style*="visibility: hidden"]').forEach(function (el) {
+      if (unhid && unhid.has(el)) return;
+      var st = el.getAttribute('style') || '';
+      if (!/opacity:\s*0[;\s]/.test(st + ' ') || !/pointer-events:\s*none/.test(st) || !/transform:\s*none/.test(st)) return;
+      // Real carousels keep their slides (the stacked-rotator marker itself doesn't count —
+      // `[class*="rotat"]` would match it).
+      if (el.hasAttribute('data-clonyfy-stack-hidden') || inRealCarousel(el)) return;
+      if (el.closest('[data-clonyfy-ui-hidden],[data-clonyfy-st],[data-clonyfy-sr]')) return;
+      var parent = el.parentElement;
+      if (!parent || !parent.classList.contains('clonyfy-stacked-rotator')) return;
+      var r = el.getBoundingClientRect();
+      if (r.width < 2 || r.height < 2) return;
+      var kids = parent.children;
+      for (var i = 0; i < kids.length; i++) {
+        var s = kids[i];
+        if (s === el) continue;
+        if (overlap(r, s.getBoundingClientRect())) return; // a real stacked alternative
+      }
+      el.style.removeProperty('opacity');
+      el.style.removeProperty('visibility');
+      el.style.removeProperty('pointer-events');
+      el.removeAttribute('aria-hidden');
+      if (unhid) unhid.add(el);
+    });
+  }
   function run() {
     try {
+      restoreLoneLayers();
       restoreHero();
       normCarousels();
       normStacks();

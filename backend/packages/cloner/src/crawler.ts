@@ -26,6 +26,7 @@ import {
 import type { ArtifactWrittenEvent, AssetEntry, ClonerOptions, PageRecord } from './types.js';
 import { isThinSpaShell } from './captureQuality.js';
 import { BotProtectionError, noteBotProtection, noteRefusal } from './botProtection.js';
+import { AliasHostRegistry } from './siteAliases.js';
 
 export { isLocaleOnlyPath, isLocalePrefixedPath, shouldSkipLocaleVariant } from './localePaths.js';
 export { isFastCloneProfile, isServerlessRuntime } from './serverlessBudget.js';
@@ -726,6 +727,8 @@ async function crawlStatic(
 
 export interface CrawlHooks {
   onArtifactWritten?: (event: ArtifactWrittenEvent) => Promise<void>;
+  /** Alias hosts of the site (sibling hosts redirecting to it); see siteAliases.ts. */
+  aliasHosts?: AliasHostRegistry;
 }
 
 export async function crawl(
@@ -869,13 +872,32 @@ export async function crawl(
     }
   };
 
+  // Links turned away while the page budget was full. A page that then fails (a login
+  // redirect, a timeout) gives its slot back; the next waiting link takes it, so a
+  // 40-page clone captures 40 pages instead of 40 minus every page that failed.
+  const backlog: Array<{ url: string; depth: number; fromNav: boolean; priority: number }> = [];
+  const backlogSeen = new Set<string>();
+  const refillFromBacklog = () => {
+    backlog.sort((a, b) => b.priority - a.priority);
+    while (backlog.length && budgetUsed() < opts.maxPages && records.length < opts.maxPages) {
+      const next = backlog.shift()!;
+      enqueue(next.url, next.depth, next.fromNav);
+    }
+  };
+
   const enqueue = (url: string, currentDepth: number, fromNav = false) => {
     const clean = normalizePageUrl(url);
     if (!clean) return;
     try { if (new URL(clean).origin !== origin) return; } catch { return; }
     if (shouldSkipPageUrl(clean, localeStartUrl, !!opts.fullSite)) return;
     if (visitedPageVariants(clean).some((variant) => visited.has(variant))) return;
-    if (budgetUsed() >= opts.maxPages) return;
+    if (budgetUsed() >= opts.maxPages) {
+      if (currentDepth <= opts.depth && !backlogSeen.has(clean) && backlog.length < 5000) {
+        backlogSeen.add(clean);
+        backlog.push({ url: clean, depth: currentDepth, fromNav, priority: linkEnqueuePriority(clean, fromNav, siteLocale) });
+      }
+      return;
+    }
     if (!queryVariants.allow(clean)) return;
     visited.add(clean);
 
@@ -951,7 +973,11 @@ export async function crawl(
         let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
         let timedOut = false;
         // The capture sizes its optional steps (animations, menus) to the time it has left.
-        const capturePromise = capturePage(context, clean, assetsDir, { ...hooks, deadline: Date.now() + captureTimeout });
+        const capturePromise = capturePage(context, clean, assetsDir, {
+          ...hooks,
+          deadline: Date.now() + captureTimeout,
+          ...(hooks.aliasHosts ? { siteLinkResolver: (link: string) => hooks.aliasHosts!.toSiteUrl(link) } : {}),
+        });
         const timeoutPromise = new Promise<never>((_, reject) => {
           timeoutHandle = setTimeout(() => {
             timedOut = true;
@@ -1048,7 +1074,10 @@ export async function crawl(
                   serviceWorkers: 'block',
                   extraHTTPHeaders: { 'Accept-Language': 'en-US,en;q=0.9' },
                 });
-                const retry = await capturePage(context, clean, assetsDir, hooks);
+                const retry = await capturePage(context, clean, assetsDir, {
+                  ...hooks,
+                  ...(hooks.aliasHosts ? { siteLinkResolver: (link: string) => hooks.aliasHosts!.toSiteUrl(link) } : {}),
+                });
                 records.push(retry.record);
                 await Promise.resolve(onPage(retry.record));
               } catch (retryErr) {
@@ -1058,7 +1087,10 @@ export async function crawl(
           }
         }
       } finally {
-        if (!retryingAfterCrash && records.length === recordsBefore) failedAttempts++;
+        if (!retryingAfterCrash && records.length === recordsBefore) {
+          failedAttempts++;
+          refillFromBacklog();
+        }
         if (startNorm && clean === startNorm && !retryingAfterCrash) {
           startUrlFinished = true;
           if (records.length === 0) startFallbacks();

@@ -43,20 +43,30 @@ function mapOutput(item: OutputItem): CloneJob {
     assets: Number(item.assets) || 0,
     routes: Number(item.apiRoutes) || 0,
     status,
-    startedAt: item.capturedAt ? new Date(item.capturedAt).toLocaleTimeString("en-US") : "",
-    elapsed: status === "running" ? elapsedSince(item.capturedAt) : "—",
+    startedAt: (item.startedAt || item.capturedAt)
+      ? new Date(String(item.startedAt || item.capturedAt)).toLocaleTimeString("en-US")
+      : "",
+    elapsed:
+      status === "running"
+        ? elapsedSince(item.startedAt || item.capturedAt)
+        : item.startedAt && item.completedAt
+          ? elapsedSince(item.startedAt, item.completedAt)
+          : "—",
     ...(item.capturedAt ? { capturedAt: item.capturedAt } : {}),
     ...(item.dir ? { outDir: item.dir } : {}),
   };
 }
 
-function elapsedSince(iso?: string) {
+/** Time from `iso` until `until` (or now), as "42s" / "3m 07s" / "1h 04m". */
+function elapsedSince(iso?: string | null, until?: string | null) {
   if (!iso) return "—";
-  const ms = Date.now() - new Date(iso).getTime();
+  const end = until ? new Date(until).getTime() : Date.now();
+  const ms = end - new Date(iso).getTime();
   if (!Number.isFinite(ms) || ms < 0) return "—";
   const sec = Math.round(ms / 1000);
   if (sec < 60) return `${sec}s`;
   const min = Math.floor(sec / 60);
+  if (min >= 60) return `${Math.floor(min / 60)}h ${String(min % 60).padStart(2, "0")}m`;
   const rem = sec % 60;
   return `${min}m ${String(rem).padStart(2, "0")}s`;
 }

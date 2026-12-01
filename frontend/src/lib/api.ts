@@ -649,6 +649,9 @@ export type OutputItem = {
   dir: string;
   targetOrigin?: string;
   capturedAt?: string;
+  /** When the clone started and finished (capture details: Started / Elapsed). */
+  startedAt?: string | null;
+  completedAt?: string | null;
   status?: string;
   pages?: number;
   assets?: number;

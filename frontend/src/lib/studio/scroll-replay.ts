@@ -310,6 +310,9 @@ export function startScrollReplay(
   };
   const applyFrame = () => {
     const prog = anchors.map((_, i) => progressOf(i));
+    const atTop = win.scrollY <= 2;
+    // A restored start state changes the layout others depend on (header ↔ page padding).
+    let relaid = false;
     for (const region of regions) {
       if (region) swap(region, stepAt(region.data.k, prog[region.data.a] ?? 0));
     }
@@ -318,11 +321,18 @@ export function startScrollReplay(
       let v: string | null;
       if (t.once) {
         const end = t.k[t.k.length - 1]!;
-        const reached = onceHides(t) || p >= Math.min(end[0], ONCE_LATCH);
+        const hides = onceHides(t);
+        const reached = hides || p >= Math.min(end[0], ONCE_LATCH);
         // Before the canvas has loaded, images without a size make sections short and the
         // progress overshoots (nuts.com: the sticky-header padding latched at the top of
         // the page, leaving a 151px gap). Show the state, but only latch on final layout.
-        if (reached && !t.latched && (onceHides(t) || doc.readyState === "complete")) t.latched = true;
+        if (reached && !t.latched && (hides || doc.readyState === "complete")) t.latched = true;
+        // Back at the very top, the page looks as it did on load: a sticky header that
+        // turned compact while scrolling down expands again.
+        if (atTop && !hides && !reached && t.latched) {
+          t.latched = false;
+          relaid = true;
+        }
         v = t.latched || reached ? end[1] : t.k[0]![1];
       } else v = valueAt(t, p);
       if (t.n === "style" && typeof v === "string") v = enforceHidden(v);
@@ -350,6 +360,7 @@ export function startScrollReplay(
         /* invalid attribute value */
       }
     }
+    if (relaid) schedule();
   };
   const schedule = () => {
     if (!queued && !destroyed) queued = requestAnimationFrame(apply);

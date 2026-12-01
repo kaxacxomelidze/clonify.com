@@ -10,7 +10,7 @@ import { lookup as dnsLookup, Resolver as DnsResolver } from 'dns/promises';
 import { createRequire } from 'module';
 import { tmpdir, totalmem } from 'os';
 import 'dotenv/config';
-import { runClone, regenerateCloneProject, backfillPageMedia, runHelperCapture } from './packages/cloner/dist/runClone.js';
+import { runClone, regenerateCloneProject, backfillPageMedia, runHelperCapture, isSiblingHost, probeAliasHost } from './packages/cloner/dist/runClone.js';
 import {
   getUserById, getUserByEmail, getAllUsers, getUsersPage, getClonesByUserIds, insertUser, updateUser, deleteUser,
   getUserByVerifyToken, getUserByResetToken,
@@ -2043,7 +2043,7 @@ function previewMirrorTarget(req) {
 }
 
 /** The original server HTML with only what an interactive preview needs added. */
-function renderLivePreviewHtml(html, outDir, { routes = [], livePath = '/', targetOrigin = '' } = {}) {
+function renderLivePreviewHtml(html, outDir, { routes = [], livePath = '/', targetOrigin = '', aliasHosts = [] } = {}) {
   const path = String(livePath || '/').split(/[?#]/)[0].replace(/\.html?$/i, '') || '/';
   // Runs before any site script: flag live mode, then show the page under its real path
   // (keeping the preview query) — client-side routers render nothing for "/api/page".
@@ -2053,7 +2053,7 @@ function renderLivePreviewHtml(html, outDir, { routes = [], livePath = '/', targ
   let out = String(html || '');
   out = /<head[^>]*>/i.test(out) ? out.replace(/<head[^>]*>/i, (m) => `${m}${flag}`) : flag + out;
   // Link clicks to captured pages load them as previews; everything else is the site's.
-  return injectBeforeBodyEnd(out, previewNavigationPatch(outDir, targetOrigin, routes));
+  return injectBeforeBodyEnd(out, previewNavigationPatch(outDir, targetOrigin, routes, aliasHosts));
 }
 
 /** Paths a preview-only host may serve; everything else 404s there. */
@@ -2800,7 +2800,9 @@ async function buildPreviewAssetContext(outDir) {
   const originalByRelPath = {};
   const manifestData = await readCloneFile(outDir, 'manifest.json').catch(() => null);
   const manifest = manifestData ? safeJsonParse(manifestData.toString('utf8'), null) : null;
-  const targetOrigin = String(manifest?.targetOrigin || '').replace(/\/$/, '');
+  // Clones salvaged without a manifest still know their site (clone record).
+  const targetOrigin = String(manifest?.targetOrigin || '').replace(/\/$/, '') || await loadCloneTargetOrigin(outDir);
+  const aliasHosts = Array.isArray(manifest?.aliasHosts) ? manifest.aliasHosts.map(String) : null;
   for (const page of manifest?.pages || []) {
     for (const asset of page.assets || []) {
       const original = String(asset.originalUrl || '');
@@ -2814,7 +2816,41 @@ async function buildPreviewAssetContext(outDir) {
       addAssetMapVariants(map, local.replace(/^\/+/, ''), target);
     }
   }
-  return { map, targetOrigin, originalByRelPath };
+  return { map, targetOrigin, originalByRelPath, aliasHosts };
+}
+
+/**
+ * Hosts that redirect to the cloned site (shop.nuts.com → nuts.com): the same pages under
+ * another host name, so the preview opens their links as cloned pages instead of calling
+ * them "External link — not cloned yet". New clones record them in the manifest; for older
+ * clones, sibling hosts linked from the page are checked once each (cached per server).
+ */
+const aliasProbeCache = new Map();
+async function cloneAliasHosts(html, targetOrigin, known) {
+  if (Array.isArray(known)) return known;
+  if (!targetOrigin) return [];
+  const samples = new Map();
+  for (const m of String(html || '').matchAll(/\bhref\s*=\s*["'](https?:\/\/[^"'#\s<>]+)/gi)) {
+    let u;
+    try { u = new URL(m[1].replace(/&amp;/g, '&')); } catch { continue; }
+    const host = u.hostname.toLowerCase();
+    if (samples.has(host) || !isSiblingHost(host, targetOrigin)) continue;
+    samples.set(host, u.href);
+    if (samples.size >= 6) break;
+  }
+  if (!samples.size) return [];
+  const checks = [...samples].map(([host, sample]) => {
+    const key = `${host}|${targetOrigin}`;
+    if (!aliasProbeCache.has(key)) {
+      aliasProbeCache.set(key, probeAliasHost(sample, targetOrigin).catch(() => false));
+    }
+    // Don't hold the page for a slow host: an answer that arrives later is cached.
+    return Promise.race([
+      aliasProbeCache.get(key).then((ok) => (ok ? host : null)),
+      new Promise((resolve) => setTimeout(() => resolve(null), 2500)),
+    ]);
+  });
+  return (await Promise.all(checks)).filter(Boolean);
 }
 
 function rewriteCssUrlsForPreview(css, assetMap, baseUrl) {
@@ -3022,8 +3058,8 @@ function previewReplayPatch(assetMap, targetOrigin = '') {
 </script>`;
 }
 
-function previewNavigationPatch(outDir, targetOrigin = '', routes = []) {
-  return buildPreviewNavigationScript({ mode: 'preview', outDir, targetOrigin, routes });
+function previewNavigationPatch(outDir, targetOrigin = '', routes = [], aliasHosts = []) {
+  return buildPreviewNavigationScript({ mode: 'preview', outDir, targetOrigin, routes, aliasHosts });
 }
 
 async function loadCloneTargetOrigin(outDir) {
@@ -3033,7 +3069,55 @@ async function loadCloneTargetOrigin(outDir) {
   if (fromManifest) return fromManifest;
   // Fallback: first page URL in manifest
   const pageUrl = String(manifest?.pages?.[0]?.url || manifest?.startUrl || '');
-  try { return pageUrl ? new URL(pageUrl).origin : ''; } catch { return ''; }
+  try { if (pageUrl) return new URL(pageUrl).origin; } catch { /* fall through */ }
+  // Clones saved without a manifest — a long full-site crawl salvaged at its deadline,
+  // or a manifest too large to store — still know their site: the clone record (and a
+  // job still in memory) keeps the URL that was cloned. Without this, "Open preview"
+  // failed on a 177-page clone with "Preview needs the clone target URL".
+  const originOf = (u) => { try { return u ? new URL(String(u)).origin : ''; } catch { return ''; } };
+  for (const job of jobs.values()) {
+    if (job?.url && job.outDir && sameCloneOutDir(job.outDir, outDir)) {
+      const o = originOf(job.url);
+      if (o) return o;
+    }
+  }
+  const cacheKey = outDirBasename(outDir) || String(outDir);
+  if (cloneOriginCache.has(cacheKey)) return cloneOriginCache.get(cacheKey);
+  let record = await getCloneByOutDir(outDir).catch(() => null);
+  if (!record) {
+    const all = await getAllClones().catch(() => []);
+    record = (all || []).find((c) => sameCloneOutDir(c.out_dir, outDir)) || null;
+  }
+  const origin = originOf(record?.url);
+  if (origin) cloneOriginCache.set(cacheKey, origin);
+  return origin;
+}
+/** Clone folder → original site origin, for clones without a manifest (see above). */
+const cloneOriginCache = new Map();
+
+/**
+ * The cloner writes manifest.json (site origin + pages) as its last step. A clone salvaged
+ * after a deadline or crash has pages but no manifest, which preview, export and project
+ * re-generation all read. Write a minimal one from the route map. Returns true if written.
+ */
+function ensureCloneManifest(outDir, siteUrl) {
+  if (!outDir || !existsSync(outDir)) return false;
+  const manifestPath = join(outDir, 'manifest.json');
+  if (existsSync(manifestPath)) return false;
+  let origin = '';
+  try { origin = new URL(String(siteUrl || '')).origin; } catch { return false; }
+  let routeMap = {};
+  try { routeMap = JSON.parse(readFileSync(join(outDir, 'route-map.json'), 'utf8')) || {}; } catch { /* no map */ }
+  const pages = Object.keys(routeMap)
+    .filter((route) => route.startsWith('/'))
+    .map((route) => ({ url: `${origin}${route}`, route, html: '', assets: [], network: [], failedAssets: [] }));
+  writeFileSync(manifestPath, JSON.stringify({ targetOrigin: origin, capturedAt: new Date().toISOString(), salvaged: true, pages }), 'utf8');
+  return true;
+}
+
+/** Number of asset files a clone saved (for clones whose cloner summary never ran). */
+function countSavedCloneAssets(outDir) {
+  try { return readdirSync(join(outDir, 'public', '_assets')).filter((name) => !name.startsWith('.')).length; } catch { return 0; }
 }
 
 function isPrivateOrLocalHostname(hostname) {
@@ -3561,7 +3645,8 @@ async function rewritePreviewAssetUrls(html, outDir, options = {}) {
     const routeList = Array.isArray(routes)
       ? routes
       : Object.keys((await loadRouteMapAsync(outDir).catch(() => null)) || {});
-    const navPatch = previewNavigationPatch(outDir, targetOrigin, routeList);
+    const aliasHosts = await cloneAliasHosts(out, targetOrigin, context.aliasHosts);
+    const navPatch = previewNavigationPatch(outDir, targetOrigin, routeList, aliasHosts);
     out = injectBeforeBodyEnd(out, navPatch);
   }
   if (injectInteractions && !out.includes('data-clonyfy-interactions-runtime')) {
@@ -3713,6 +3798,7 @@ async function prepareHtmlForSharePreview(html, outDir, shareId, { routes = [], 
       targetOrigin: context.targetOrigin,
       routes,
       defaultRoute,
+      aliasHosts: await cloneAliasHosts(out, context.targetOrigin, context.aliasHosts),
     });
     out = injectBeforeBodyEnd(out, patch);
   }
@@ -5332,6 +5418,17 @@ async function handleRequest(req, res) {
         status = liveJob.status;
         pages = liveJob.pages ?? pages;
       }
+      // Clones salvaged at a deadline were saved with "0 assets" (the cloner's summary never
+      // ran). Count the saved files once and store the real number.
+      let assets = c.assets;
+      if (!assets && status === 'done') {
+        const dir = resolveCloneOutDir(c.out_dir);
+        const counted = dir ? countSavedCloneAssets(dir) : 0;
+        if (counted > 0) {
+          assets = counted;
+          updateCloneStatus({ id: c.id, assets: counted }).catch(() => {});
+        }
+      }
       normalized.push({
         id: c.id,
         name: c.out_dir.split(/[\\/]/).pop(),
@@ -5339,10 +5436,16 @@ async function handleRequest(req, res) {
         targetOrigin: c.url,
         capturedAt: c.completed_at || c.started_at,
         ...(localByDir[c.out_dir] || localByDir[resolveCloneOutDir(c.out_dir)] || {}),
+        // A clone without a manifest has no local site URL: keep the record's, or the
+        // dashboard shows the folder name ("nuts-com-dc59e6") instead of the site.
+        targetOrigin: (localByDir[c.out_dir] || localByDir[resolveCloneOutDir(c.out_dir)] || {}).targetOrigin || c.url,
+        // Capture details show when the clone started and how long it took.
+        startedAt: c.started_at || null,
+        completedAt: c.completed_at || null,
         // Prefer DB/recovered metrics over local folder metadata (local may omit pages).
         status,
         pages,
-        assets: c.assets,
+        assets,
         apiRoutes: c.api_routes,
         label: labelByDir[c.out_dir] || null,
       });
@@ -5724,7 +5827,8 @@ async function handleRequest(req, res) {
         if (mirror) html = mirrorCdnUrls(html, mirror.cdnByUrl);
         // Files the site's JS asks for at runtime (React-rendered <img>, fetch) too.
         if (mirror) html = injectRuntimeCdnMirror(html, mirror.cdnByUrl);
-        html = renderLivePreviewHtml(html, outDir, { routes: Object.keys(map), livePath: resolved.route, targetOrigin });
+        const aliasHosts = await cloneAliasHosts(html, targetOrigin, null);
+        html = renderLivePreviewHtml(html, outDir, { routes: Object.keys(map), livePath: resolved.route, targetOrigin, aliasHosts });
         // Lets the mirror find this clone for files requested without a usable Referer.
         // Only ever set on the isolated preview origin, which holds no login.
         const cookieVal = new URLSearchParams({ outDir, pt: url.searchParams.get('pt') || '' }).toString();
@@ -6364,6 +6468,18 @@ async function handleRequest(req, res) {
         const completedAt = new Date().toISOString();
         let cloneReadable = exitCode !== 0 ? { ok: false, error: 'Clone process failed' } : null;
         if (exitCode === 0) {
+          // A salvaged clone (a full-site crawl stopped at its deadline, or a crash after
+          // pages were saved) never reached the cloner's summary: write the manifest it
+          // would have written and count the assets it saved, before the files are stored.
+          try {
+            if (ensureCloneManifest(job.outDir, job.url)) job.logs.push('[INFO] Wrote the clone manifest for the salvaged pages.');
+          } catch (err) {
+            job.logs.push(`[WARN] Could not write the clone manifest: ${err?.message || err}`);
+          }
+          if (!job.assets) {
+            const counted = countSavedCloneAssets(job.outDir);
+            if (counted > 0) job.assets = counted;
+          }
           try {
             if (job.offloadQueue) await job.offloadQueue.flush();
             // Serverless offload may already have pages in Storage (and deleted local HTML).

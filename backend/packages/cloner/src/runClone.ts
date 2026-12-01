@@ -3,6 +3,7 @@ import { resolve, join } from 'path';
 import { checkRobots } from './robots.js';
 import { REDIRECT_MARKER, resolveStartUrl } from './startUrl.js';
 import { crawl, isFastCloneProfile, isServerlessRuntime } from './crawler.js';
+import { AliasHostRegistry } from './siteAliases.js';
 import { shouldReplaceCapturedHtml } from './captureQuality.js';
 import { botProtectionMessage, takeBotProtection } from './botProtection.js';
 import { choosePreviewModes, type LiveCheckPage } from './livePreviewCheck.js';
@@ -110,6 +111,12 @@ export async function runClone(options: ClonerOptions, events: CloneRunEvents = 
     const rewriteStats: Array<{ url: string; assets: number; network: number }> = [];
     const globalAssets = new Map<string, AssetEntry>();
 
+    // Sibling hosts that redirect to this site (shop.nuts.com → nuts.com) are the same
+    // pages: crawl their links, and let the preview open them as cloned pages.
+    const aliasHosts = new AliasHostRegistry(targetOrigin, (host) => {
+      logger.info(`  ${host} redirects to ${new URL(targetOrigin).host} — treating its links as this site's pages`);
+    });
+
     const records = await crawl(opts, assetsDir, async (page) => {
       const assetsForRewrite = [
         ...globalAssets.values(),
@@ -145,6 +152,7 @@ export async function runClone(options: ClonerOptions, events: CloneRunEvents = 
       }
     }, {
       onArtifactWritten: events.onArtifactWritten,
+      aliasHosts,
     });
 
     logger.info(`\nCaptured ${records.length} page(s).`);
@@ -163,6 +171,7 @@ export async function runClone(options: ClonerOptions, events: CloneRunEvents = 
 
     return await finishClone(opts, records, {
       targetOrigin, capturedPagesDir, routeMap, pageFilename, notifyArtifact, rewriteStats,
+      aliasHosts: aliasHosts.hosts(),
     });
   } catch (err) {
     logger.error(err instanceof Error ? err.message : 'Clone failed', err);
@@ -180,6 +189,8 @@ export interface FinishContext {
   pageFilename: (route: string) => string;
   notifyArtifact: (event: ArtifactWrittenEvent) => Promise<void>;
   rewriteStats: Array<{ url: string; assets: number; network: number }>;
+  /** Hosts found to redirect to the site (manifest → preview navigation). */
+  aliasHosts?: string[];
 }
 
 /**
@@ -316,6 +327,7 @@ export async function finishClone(opts: ClonerOptions, records: PageRecord[], ct
 
   const manifest: Manifest = {
     targetOrigin,
+    ...(ctx.aliasHosts?.length ? { aliasHosts: ctx.aliasHosts } : {}),
     capturedAt: new Date().toISOString(),
     pages: uniqueRecords.map((r) => ({
       url: r.url,
@@ -412,4 +424,5 @@ export async function regenerateCloneProject(outDir: string): Promise<void> {
 
 export { backfillScrollTimeline, backfillPageMedia, type MotionBackfillResult } from "./motionBackfill.js";
 export { runHelperCapture, type HelperCaptureOptions } from "./helperCapture.js";
+export { isSiblingHost, probeAliasHost } from "./siteAliases.js";
 export { sanitizeHelperBundle, findCredentialLeaks, type HelperBundle } from "./helperSanitize.js";
