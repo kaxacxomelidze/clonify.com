@@ -647,6 +647,107 @@
   font-size: 20px;
   font-variant-numeric: tabular-nums;
 }
+/* Capture details: which pages the clone has (click one to show it in the preview). */
+.capture-pages {
+  display: grid;
+  gap: 10px;
+  padding: 14px 16px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+}
+.capture-pages__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.capture-pages__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.capture-pages__count {
+  min-width: 22px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--foreground);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.capture-pages__filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: min(100%, 240px);
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted-foreground);
+}
+.capture-pages__filter:focus-within {
+  border-color: var(--ring, var(--primary));
+}
+.capture-pages__filter input {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: 0;
+  outline: none;
+  color: var(--foreground);
+  font-size: 13px;
+}
+.capture-pages__list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 112px;
+  overflow-y: auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overscroll-behavior: contain;
+}
+.capture-pages__chip {
+  max-width: 280px;
+  overflow: hidden;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+.capture-pages__chip:hover {
+  color: var(--foreground);
+  background: var(--accent);
+}
+.capture-pages__chip:focus-visible {
+  outline: 2px solid var(--ring, var(--primary));
+  outline-offset: 2px;
+}
+.capture-pages__chip[aria-pressed="true"] {
+  color: var(--primary-foreground);
+  background: var(--primary);
+  border-color: var(--primary);
+}
+.capture-pages__empty,
+.capture-pages__hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
 .capture-empty {
   display: grid;
   justify-items: center;

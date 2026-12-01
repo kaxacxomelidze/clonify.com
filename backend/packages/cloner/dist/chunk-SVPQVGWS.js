@@ -1347,7 +1347,10 @@ function normalizeAllMotionStacksInDocument() {
       collapseStack(kids, seen);
     });
   }
-  function collapseStack(layers, seen) {
+  function collapseStack(candidates, seen) {
+    const rects = candidates.map((el) => el.getBoundingClientRect());
+    const layers = candidates.filter((_, i) => rects.some((r, j) => j !== i && rectsOverlapHeavily(rects[i], r)));
+    if (layers.length < 2) return;
     if (layers.some((el) => el.closest("[data-clonyfy-st],[data-clonyfy-sr]") || el.querySelector("[data-clonyfy-st]"))) return;
     let active = layers.find(
       (el) => el.getAttribute("aria-hidden") === "false" || /\b(is-active|active|current|visible|show|in)\b/i.test(el.className || "")
@@ -2360,7 +2363,9 @@ async function captureCanvasFrames(page, id, opts) {
   }, id).catch(() => false);
   await page.locator(`canvas[data-clonyfy-canvas-id="${id}"]`).first().scrollIntoViewIfNeeded({ timeout: 3e3 }).catch(() => {
   });
-  await page.waitForTimeout(300);
+  await page.mouse.move(-10, -10).catch(() => {
+  });
+  await page.waitForTimeout(700);
   for (let i = 0; i < opts.maxFrames; i++) {
     if (i > 1 && Date.now() - started > budgetMs) break;
     let buf = null;
@@ -10978,11 +10983,35 @@ async function revealNavDropdownLinks(page) {
       'nav button, header button, [role="navigation"] button, [aria-haspopup="true"], [aria-expanded="false"], [data-menu], [class*="dropdown"] button, [class*="nav-item"] button, [class*="Nav"] button, header a[href="#"], nav a[href="#"]'
     );
     const count = Math.min(await triggers.count(), maxTriggers);
+    const closeOpenDialogs = async () => {
+      for (let n = 0; n < 3; n++) {
+        const open = await page.evaluate(() => [...document.querySelectorAll('[role="dialog"],[role="alertdialog"],[aria-modal="true"],dialog[open]')].some((d) => {
+          const r = d.getBoundingClientRect();
+          const cs = getComputedStyle(d);
+          return r.width > 0 && r.height > 0 && cs.visibility !== "hidden" && cs.display !== "none";
+        })).catch(() => false);
+        if (!open) return;
+        await page.keyboard.press("Escape").catch(() => {
+        });
+        await page.waitForTimeout(pauseMs + 150);
+      }
+    };
     await withNavigationBlocked(page, async () => {
       for (let i = 0; i < count; i++) {
         try {
           const el = triggers.nth(i);
           if (!await el.isVisible({ timeout: 200 }).catch(() => false)) continue;
+          const kind = await el.evaluate((node) => {
+            let navNamed = false;
+            for (let p = node; p && p !== document.body && !navNamed; p = p.parentElement) {
+              navNamed = /(?:^|[\s_-])(?:nav|navbar|navigation|menu|menubar|header|topbar|masthead)(?=[\s_-]|$)/i.test(typeof p.className === "string" ? p.className : "");
+            }
+            return {
+              chrome: !!node.closest('header, nav, [role="banner"], [role="navigation"], [role="menubar"]') || navNamed || node.getBoundingClientRect().top + window.scrollY < 160,
+              dialog: !!node.closest('[aria-haspopup="dialog"]')
+            };
+          }).catch(() => ({ chrome: false, dialog: true }));
+          if (!kind.chrome || kind.dialog) continue;
           await el.hover({ timeout: hoverTimeout });
           await page.waitForTimeout(pauseMs);
           const expanded = await el.getAttribute("aria-expanded").catch(() => null);
@@ -10995,6 +11024,7 @@ async function revealNavDropdownLinks(page) {
               });
               await page.waitForTimeout(pauseMs);
             }
+            await closeOpenDialogs();
           }
         } catch {
         }
@@ -11272,6 +11302,7 @@ function isSafeClickTarget(el) {
   };
   if (realLink(el.closest("a[href]"))) return false;
   if (Array.from(el.querySelectorAll("a[href]")).some(realLink)) return false;
+  if (el.closest('[aria-haspopup="dialog"]')) return false;
   const control = el.closest("button, input");
   if (control) {
     const type = (control.getAttribute("type") || "").toLowerCase();
@@ -11771,13 +11802,13 @@ async function capturePage(context, pageUrl, assetsDir, hooks = {}) {
         const u = new URL(url);
         assetMap.set(u.pathname, webPath);
         if (/cdn\.shopify\.com$/i.test(u.hostname) || /shopifycdn|shopifycloud|myshopify/i.test(u.hostname)) {
-          const bare = new URL(u.href);
-          bare.searchParams.delete("width");
-          bare.searchParams.delete("height");
-          bare.searchParams.delete("crop");
-          bare.searchParams.delete("quality");
-          assetMap.set(bare.href, webPath);
-          assetMap.set(bare.pathname, webPath);
+          const bare2 = new URL(u.href);
+          bare2.searchParams.delete("width");
+          bare2.searchParams.delete("height");
+          bare2.searchParams.delete("crop");
+          bare2.searchParams.delete("quality");
+          assetMap.set(bare2.href, webPath);
+          assetMap.set(bare2.pathname, webPath);
         }
       } catch {
       }
@@ -13120,6 +13151,11 @@ async function capturePage(context, pageUrl, assetsDir, hooks = {}) {
         }
         return ids;
       }, IS_FAST ? 4 : 8);
+      if (shellIds.length) {
+        await page.mouse.move(-10, -10).catch(() => {
+        });
+        await page.waitForTimeout(500);
+      }
       for (const shellId of shellIds) {
         try {
           const loc = page.locator(`[data-clonyfy-shell-id="${shellId}"]`).first();
@@ -13386,6 +13422,8 @@ async function capturePage(context, pageUrl, assetsDir, hooks = {}) {
     const linkData = await page.evaluate((origin2) => {
       const found = /* @__PURE__ */ new Set();
       const navFound = /* @__PURE__ */ new Set();
+      const foreign = /* @__PURE__ */ new Set();
+      const foreignNav = /* @__PURE__ */ new Set();
       const push = (value, nav = false) => {
         if (!value) return;
         try {
@@ -13393,6 +13431,9 @@ async function capturePage(context, pageUrl, assetsDir, hooks = {}) {
           if (href.startsWith(origin2)) {
             found.add(href);
             if (nav) navFound.add(href);
+          } else if (/^https?:/i.test(href) && foreign.size < 400) {
+            foreign.add(href);
+            if (nav) foreignNav.add(href);
           }
         } catch {
         }
@@ -13443,13 +13484,23 @@ async function capturePage(context, pageUrl, assetsDir, hooks = {}) {
       });
       const spaNavs = window.__clonyfyNavs ?? [];
       spaNavs.forEach((href) => push(href));
-      return { links: [...found], navLinks: [...navFound] };
+      return { links: [...found], navLinks: [...navFound], foreign: [...foreign], foreignNav: [...foreignNav] };
     }, origin).catch((err) => {
       logger.debug(`  [LINKS WARN] ${err.message}`);
-      return { links: [], navLinks: [] };
+      return { links: [], navLinks: [], foreign: [], foreignNav: [] };
     });
     const links = linkData.links.map((link) => normalizePageUrl(link, pageUrl)).filter((link) => !!link && new URL(link).origin === origin);
     const navLinks = linkData.navLinks.map((link) => normalizePageUrl(link, pageUrl)).filter((link) => !!link && new URL(link).origin === origin);
+    if (hooks.siteLinkResolver && linkData.foreign.length) {
+      const foreignNav = new Set(linkData.foreignNav);
+      for (const link of linkData.foreign) {
+        const resolved = await hooks.siteLinkResolver(link).catch(() => null);
+        const clean = resolved ? normalizePageUrl(resolved, pageUrl) : null;
+        if (!clean || new URL(clean).origin !== origin) continue;
+        links.push(clean);
+        if (foreignNav.has(link)) navLinks.push(clean);
+      }
+    }
     const fixedOffsetRules = await probeFixedHeaderOffsets(page);
     if (fixedOffsetRules?.length) finalHtml = injectFixedHeaderOffsets(finalHtml, fixedOffsetRules);
     const seenPaths = /* @__PURE__ */ new Set();
@@ -14740,6 +14791,15 @@ async function crawl(opts, assetsDir, onPage, hooks = {}) {
       for (const url of prioritized) enqueue(url, 1, false);
     }
   };
+  const backlog = [];
+  const backlogSeen = /* @__PURE__ */ new Set();
+  const refillFromBacklog = () => {
+    backlog.sort((a, b) => b.priority - a.priority);
+    while (backlog.length && budgetUsed() < opts.maxPages && records.length < opts.maxPages) {
+      const next = backlog.shift();
+      enqueue(next.url, next.depth, next.fromNav);
+    }
+  };
   const enqueue = (url, currentDepth, fromNav = false) => {
     const clean = normalizePageUrl(url);
     if (!clean) return;
@@ -14750,7 +14810,13 @@ async function crawl(opts, assetsDir, onPage, hooks = {}) {
     }
     if (shouldSkipPageUrl(clean, localeStartUrl, !!opts.fullSite)) return;
     if (visitedPageVariants(clean).some((variant) => visited.has(variant))) return;
-    if (budgetUsed() >= opts.maxPages) return;
+    if (budgetUsed() >= opts.maxPages) {
+      if (currentDepth <= opts.depth && !backlogSeen.has(clean) && backlog.length < 5e3) {
+        backlogSeen.add(clean);
+        backlog.push({ url: clean, depth: currentDepth, fromNav, priority: linkEnqueuePriority(clean, fromNav, siteLocale) });
+      }
+      return;
+    }
     if (!queryVariants.allow(clean)) return;
     visited.add(clean);
     const priority = linkEnqueuePriority(clean, fromNav, siteLocale);
@@ -14811,7 +14877,11 @@ async function crawl(opts, assetsDir, onPage, hooks = {}) {
         const captureTimeout = isStartUrl || landingUrls.has(clean) ? START_URL_CAPTURE_TIMEOUT : opts.fullSite ? FULL_SITE_PAGE_CAPTURE_TIMEOUT : PAGE_CAPTURE_TIMEOUT;
         let timeoutHandle;
         let timedOut = false;
-        const capturePromise = capturePage(context, clean, assetsDir, { ...hooks, deadline: Date.now() + captureTimeout });
+        const capturePromise = capturePage(context, clean, assetsDir, {
+          ...hooks,
+          deadline: Date.now() + captureTimeout,
+          ...hooks.aliasHosts ? { siteLinkResolver: (link) => hooks.aliasHosts.toSiteUrl(link) } : {}
+        });
         const timeoutPromise = new Promise((_, reject) => {
           timeoutHandle = setTimeout(() => {
             timedOut = true;
@@ -14896,7 +14966,10 @@ async function crawl(opts, assetsDir, onPage, hooks = {}) {
                   serviceWorkers: "block",
                   extraHTTPHeaders: { "Accept-Language": "en-US,en;q=0.9" }
                 });
-                const retry = await capturePage(context, clean, assetsDir, hooks);
+                const retry = await capturePage(context, clean, assetsDir, {
+                  ...hooks,
+                  ...hooks.aliasHosts ? { siteLinkResolver: (link) => hooks.aliasHosts.toSiteUrl(link) } : {}
+                });
                 records.push(retry.record);
                 await Promise.resolve(onPage(retry.record));
               } catch (retryErr) {
@@ -14906,7 +14979,10 @@ async function crawl(opts, assetsDir, onPage, hooks = {}) {
           }
         }
       } finally {
-        if (!retryingAfterCrash && records.length === recordsBefore) failedAttempts++;
+        if (!retryingAfterCrash && records.length === recordsBefore) {
+          failedAttempts++;
+          refillFromBacklog();
+        }
         if (startNorm && clean === startNorm && !retryingAfterCrash) {
           startUrlFinished = true;
           if (records.length === 0) startFallbacks();
@@ -14941,6 +15017,132 @@ async function crawl(opts, assetsDir, onPage, hooks = {}) {
   }
   return records;
 }
+
+// src/siteAliases.ts
+var SECOND_LEVEL = /* @__PURE__ */ new Set([
+  "co.uk",
+  "org.uk",
+  "ac.uk",
+  "gov.uk",
+  "me.uk",
+  "com.au",
+  "net.au",
+  "org.au",
+  "co.nz",
+  "co.jp",
+  "ne.jp",
+  "or.jp",
+  "co.kr",
+  "com.br",
+  "com.mx",
+  "com.ar",
+  "com.tr",
+  "com.cn",
+  "com.hk",
+  "com.sg",
+  "com.tw",
+  "co.in",
+  "co.za",
+  "co.il",
+  "com.my",
+  "com.ph",
+  "com.vn",
+  "com.pl",
+  "com.ua",
+  "com.co",
+  "com.pe"
+]);
+var bare = (host) => String(host || "").toLowerCase().replace(/\.$/, "").replace(/^www\./, "");
+function siteDomain(host) {
+  const labels = bare(host).split(".").filter(Boolean);
+  if (labels.length <= 2) return labels.join(".");
+  const lastTwo = labels.slice(-2).join(".");
+  return SECOND_LEVEL.has(lastTwo) ? labels.slice(-3).join(".") : lastTwo;
+}
+function isSiblingHost(host, origin) {
+  let siteHost = "";
+  try {
+    siteHost = new URL(origin).hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  const h = String(host || "").toLowerCase().replace(/\.$/, "");
+  if (!h || h === siteHost) return false;
+  return siteDomain(h) === siteDomain(siteHost);
+}
+var samePath = (a, b) => (a.replace(/\/+$/, "") || "/") === (b.replace(/\/+$/, "") || "/");
+async function probeAliasHost(sampleUrl, origin, timeoutMs = 6e3) {
+  let sample;
+  let site;
+  try {
+    sample = new URL(sampleUrl);
+    site = new URL(origin);
+  } catch {
+    return false;
+  }
+  if (!/^https?:$/.test(sample.protocol) || !isSiblingHost(sample.hostname, origin)) return false;
+  if (!await isPublicUrl(sample.href)) return false;
+  const headers = {
+    "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    accept: "text/html,application/xhtml+xml"
+  };
+  for (const method of ["HEAD", "GET"]) {
+    try {
+      const res = await fetch(sample.href, { method, redirect: "manual", headers, signal: AbortSignal.timeout(timeoutMs) });
+      try {
+        await res.body?.cancel();
+      } catch {
+      }
+      if (method === "HEAD" && (res.status === 405 || res.status === 501)) continue;
+      if (![301, 302, 303, 307, 308].includes(res.status)) return false;
+      const location = res.headers.get("location");
+      if (!location) return false;
+      const target = new URL(location, sample.href);
+      return bare(target.hostname) === bare(site.hostname) && samePath(target.pathname, sample.pathname);
+    } catch {
+      if (method === "GET") return false;
+    }
+  }
+  return false;
+}
+var AliasHostRegistry = class {
+  constructor(origin, onAlias) {
+    this.origin = origin;
+    this.onAlias = onAlias;
+  }
+  origin;
+  onAlias;
+  results = /* @__PURE__ */ new Map();
+  confirmed = /* @__PURE__ */ new Set();
+  /** Resolve a link on an alias host to the same URL on the site's origin; null otherwise. */
+  async toSiteUrl(link) {
+    let url;
+    try {
+      url = new URL(link);
+    } catch {
+      return null;
+    }
+    if (!isSiblingHost(url.hostname, this.origin)) return null;
+    const host = url.hostname.toLowerCase();
+    let pending = this.results.get(host);
+    if (!pending) {
+      pending = probeAliasHost(url.href, this.origin).then((ok) => {
+        if (ok && !this.confirmed.has(host)) {
+          this.confirmed.add(host);
+          this.onAlias?.(host);
+        }
+        return ok;
+      });
+      this.results.set(host, pending);
+    }
+    if (!await pending) return null;
+    const site = new URL(this.origin);
+    return `${site.origin}${url.pathname}${url.search}`;
+  }
+  hosts() {
+    return [...this.confirmed];
+  }
+};
 
 // src/livePreviewCheck.ts
 import { join as join5 } from "path";
@@ -15103,7 +15305,7 @@ function stripCdnTransformParams(href) {
   const out = [];
   try {
     const u = new URL(href);
-    const bare = new URL(u.href);
+    const bare2 = new URL(u.href);
     for (const key of [
       "width",
       "height",
@@ -15122,9 +15324,9 @@ function stripCdnTransformParams(href) {
       "sat",
       "url"
     ]) {
-      bare.searchParams.delete(key);
+      bare2.searchParams.delete(key);
     }
-    out.push(bare.href, bare.pathname, bare.pathname + bare.search);
+    out.push(bare2.href, bare2.pathname, bare2.pathname + bare2.search);
     if (/\/_next\/image$/i.test(u.pathname) || /\/cdn-cgi\/image\//i.test(u.pathname)) {
       const inner = u.searchParams.get("url");
       if (inner) {
@@ -16442,6 +16644,9 @@ CLONYFY v0.1`);
     let pagesCompleted = 0;
     const rewriteStats = [];
     const globalAssets = /* @__PURE__ */ new Map();
+    const aliasHosts = new AliasHostRegistry(targetOrigin, (host) => {
+      logger.info(`  ${host} redirects to ${new URL(targetOrigin).host} \u2014 treating its links as this site's pages`);
+    });
     const records = await crawl(opts, assetsDir, async (page) => {
       const assetsForRewrite = [
         ...globalAssets.values(),
@@ -16476,7 +16681,8 @@ CLONYFY v0.1`);
         logger.warn(`  [WRITE ERR] ${page.url}: ${writeErr.message}`);
       }
     }, {
-      onArtifactWritten: events.onArtifactWritten
+      onArtifactWritten: events.onArtifactWritten,
+      aliasHosts
     });
     logger.info(`
 Captured ${records.length} page(s).`);
@@ -16496,7 +16702,8 @@ Captured ${records.length} page(s).`);
       routeMap,
       pageFilename,
       notifyArtifact,
-      rewriteStats
+      rewriteStats,
+      aliasHosts: aliasHosts.hosts()
     });
   } catch (err) {
     logger.error(err instanceof Error ? err.message : "Clone failed", err);
@@ -16615,6 +16822,7 @@ Total unique assets saved: ${uniqueAssets.size}`);
   }
   const manifest = {
     targetOrigin,
+    ...ctx.aliasHosts?.length ? { aliasHosts: ctx.aliasHosts } : {},
     capturedAt: (/* @__PURE__ */ new Date()).toISOString(),
     pages: uniqueRecords.map((r) => ({
       url: r.url,
@@ -16697,6 +16905,8 @@ async function regenerateCloneProject(outDir) {
 
 export {
   logger,
+  isSiblingHost,
+  probeAliasHost,
   backfillScrollTimeline,
   backfillPageMedia,
   sanitizeHelperBundle,
@@ -16707,4 +16917,4 @@ export {
   finishClone,
   regenerateCloneProject
 };
-//# sourceMappingURL=chunk-7RR4EDQ2.js.map
+//# sourceMappingURL=chunk-SVPQVGWS.js.map

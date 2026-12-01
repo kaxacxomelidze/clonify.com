@@ -47,6 +47,8 @@ export interface PageRecord {
 
 export interface Manifest {
   targetOrigin: string;
+  /** Sibling hosts that redirect to targetOrigin (same pages under another host name). */
+  aliasHosts?: string[];
   capturedAt: string;
   pages: PageRecord[];
 }

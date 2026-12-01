@@ -49,11 +49,38 @@ async function revealNavDropdownLinks(page: Page): Promise<void> {
     const count = Math.min(await triggers.count(), maxTriggers);
     // `[aria-expanded="false"]` also matches a search form's submit button (nuts.com's
     // "Search" → /search): never click what navigates, and abort any navigation anyway.
+    // A dialog left open covers the page and freezes its menus: they then record anchored
+    // to the button instead of the bar (stripe.com's menus opened as 91px strips).
+    const closeOpenDialogs = async () => {
+      for (let n = 0; n < 3; n++) {
+        const open = await page.evaluate(() => [...document.querySelectorAll('[role="dialog"],[role="alertdialog"],[aria-modal="true"],dialog[open]')]
+          .some((d) => { const r = d.getBoundingClientRect(); const cs = getComputedStyle(d); return r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none'; }))
+          .catch(() => false);
+        if (!open) return;
+        await page.keyboard.press('Escape').catch(() => {});
+        await page.waitForTimeout(pauseMs + 150);
+      }
+    };
     await withNavigationBlocked(page, async () => {
     for (let i = 0; i < count; i++) {
       try {
         const el = triggers.nth(i);
         if (!(await el.isVisible({ timeout: 200 }).catch(() => false))) continue;
+        // Nav menus only: the site's header / navigation. Controls in the page body
+        // (cards, story tabs, pickers) open dialogs and panels, not menus.
+        const kind = await el.evaluate((node) => {
+          let navNamed = false;
+          for (let p: Element | null = node; p && p !== document.body && !navNamed; p = p.parentElement) {
+            navNamed = /(?:^|[\s_-])(?:nav|navbar|navigation|menu|menubar|header|topbar|masthead)(?=[\s_-]|$)/i.test(typeof p.className === 'string' ? p.className : '');
+          }
+          return {
+            chrome: !!node.closest('header, nav, [role="banner"], [role="navigation"], [role="menubar"]')
+              || navNamed
+              || node.getBoundingClientRect().top + window.scrollY < 160,
+            dialog: !!node.closest('[aria-haspopup="dialog"]'),
+          };
+        }).catch(() => ({ chrome: false, dialog: true }));
+        if (!kind.chrome || kind.dialog) continue;
         await el.hover({ timeout: hoverTimeout });
         await page.waitForTimeout(pauseMs);
         // Some menus need a click (not only hover) to mount links.
@@ -67,6 +94,7 @@ async function revealNavDropdownLinks(page: Page): Promise<void> {
             await el.click({ timeout: hoverTimeout, force: true }).catch(() => {});
             await page.waitForTimeout(pauseMs);
           }
+          await closeOpenDialogs();
         }
       } catch {
         // Ignore individual hover failures.
@@ -330,6 +358,9 @@ function isSafeClickTarget(el: Element): boolean {
   };
   if (realLink(el.closest('a[href]'))) return false;
   if (Array.from(el.querySelectorAll('a[href]')).some(realLink)) return false;
+  // Opens a modal dialog over the page (stripe.com's bento cards): a dialog left open
+  // covers the page and freezes its menus for the rest of the capture.
+  if (el.closest('[aria-haspopup="dialog"]')) return false;
   const control = el.closest('button, input') as HTMLButtonElement | HTMLInputElement | null;
   if (control) {
     const type = (control.getAttribute('type') || '').toLowerCase();
@@ -758,6 +789,11 @@ export interface CaptureHooks {
   onArtifactWritten?: (event: ArtifactWrittenEvent) => Promise<void>;
   /** When the crawler gives up on this page (ms timestamp); optional steps fit inside it. */
   deadline?: number;
+  /**
+   * Maps a link on another host of the same site to the site's own URL when that host
+   * is an alias (shop.nuts.com/x → 301 nuts.com/x); null for any other host.
+   */
+  siteLinkResolver?: (link: string) => Promise<string | null>;
 }
 
 const CONTAINER_TAGS = 'div|ul|ol|span|nav|section|select|tbody|dl|aside';
@@ -2521,6 +2557,11 @@ export async function capturePage(
       return ids;
     }, IS_FAST ? 4 : 8);
 
+    // Nothing hovered in the stills: a resting pointer would bake a hover state in.
+    if (shellIds.length) {
+      await page.mouse.move(-10, -10).catch(() => {});
+      await page.waitForTimeout(500);
+    }
     for (const shellId of shellIds) {
       try {
         const loc = page.locator(`[data-clonyfy-shell-id="${shellId}"]`).first();
@@ -2829,6 +2870,9 @@ export async function capturePage(
   const linkData = await page.evaluate((origin: string) => {
     const found = new Set<string>();
     const navFound = new Set<string>();
+    // Links on other hosts: some are the same site under an alias host (see siteAliases).
+    const foreign = new Set<string>();
+    const foreignNav = new Set<string>();
     const push = (value: string | null | undefined, nav = false) => {
       if (!value) return;
       try {
@@ -2836,6 +2880,9 @@ export async function capturePage(
         if (href.startsWith(origin)) {
           found.add(href);
           if (nav) navFound.add(href);
+        } else if (/^https?:/i.test(href) && foreign.size < 400) {
+          foreign.add(href);
+          if (nav) foreignNav.add(href);
         }
       } catch {
         // Ignore invalid route-like values.
@@ -2896,10 +2943,10 @@ export async function capturePage(
     const spaNavs = (window as Window & { __clonyfyNavs?: string[] }).__clonyfyNavs ?? [];
     spaNavs.forEach((href) => push(href));
 
-    return { links: [...found], navLinks: [...navFound] };
+    return { links: [...found], navLinks: [...navFound], foreign: [...foreign], foreignNav: [...foreignNav] };
   }, origin).catch((err) => {
     logger.debug(`  [LINKS WARN] ${(err as Error).message}`);
-    return { links: [] as string[], navLinks: [] as string[] };
+    return { links: [] as string[], navLinks: [] as string[], foreign: [] as string[], foreignNav: [] as string[] };
   });
   const links = linkData.links
     .map((link) => normalizePageUrl(link, pageUrl))
@@ -2907,6 +2954,18 @@ export async function capturePage(
   const navLinks = linkData.navLinks
     .map((link) => normalizePageUrl(link, pageUrl))
     .filter((link): link is string => !!link && new URL(link).origin === origin);
+  // The same site under an alias host (nuts.com links its menus to shop.nuts.com, which
+  // redirects to nuts.com): crawl those pages as the site's own.
+  if (hooks.siteLinkResolver && linkData.foreign.length) {
+    const foreignNav = new Set(linkData.foreignNav);
+    for (const link of linkData.foreign) {
+      const resolved = await hooks.siteLinkResolver(link).catch(() => null);
+      const clean = resolved ? normalizePageUrl(resolved, pageUrl) : null;
+      if (!clean || new URL(clean).origin !== origin) continue;
+      links.push(clean);
+      if (foreignNav.has(link)) navLinks.push(clean);
+    }
+  }
 
   // Last look at the live page: how the site keeps content below a header that is fixed
   // on small screens. Runs after the snapshot was taken, so it cannot change it.

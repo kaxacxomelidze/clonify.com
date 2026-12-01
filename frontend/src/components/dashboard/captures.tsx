@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import {
   Download,
   ExternalLink,
   Eye,
+  FileCheck2,
   Figma,
   Github,
   Laptop,
@@ -26,6 +27,7 @@ import {
   createShareLink,
   deleteOutput,
   downloadZipBlob,
+  fetchClonePages,
   fetchInteractivePreviewUrl,
   getApiBaseUrl,
   pageLivePreviewUrl,
@@ -141,11 +143,57 @@ export function CaptureDetails({
   const [figmaOpen, setFigmaOpen] = useState(false);
   const [view, setView] = useState<CaptureDetailsView>("desktop");
   const canPreview = !!job?.outDir && job.status === "done";
-  const { src: previewSrc } = useInteractivePreview(job?.outDir, canPreview);
+  // Which pages this clone has: listed above the preview; picking one shows it there.
+  const [pages, setPages] = useState<string[] | null>(null);
+  const [pageFilter, setPageFilter] = useState("");
+  const [previewRoute, setPreviewRoute] = useState("/");
+  const [activeRoute, setActiveRoute] = useState("/");
+  const frameRef = useRef<HTMLIFrameElement | null>(null);
+  const { src: previewSrc } = useInteractivePreview(job?.outDir, canPreview, previewRoute);
 
   useEffect(() => {
     setIframeError(false);
+    setPreviewRoute("/");
+    setActiveRoute("/");
+    setPageFilter("");
   }, [job?.outDir, job?.id]);
+
+  useEffect(() => {
+    setPages(null);
+    if (!job?.outDir || !canPreview) return;
+    let cancelled = false;
+    fetchClonePages(job.outDir)
+      .then((list) => {
+        if (cancelled) return;
+        const unique = [...new Set(list.map(String))];
+        unique.sort((a, b) => (a === "/" ? -1 : b === "/" ? 1 : a.localeCompare(b)));
+        setPages(unique);
+      })
+      .catch(() => {
+        if (!cancelled) setPages([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [job?.outDir, canPreview]);
+
+  // Follow navigation inside the preview so the list highlights the page on screen.
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      if (!frameRef.current || event.source !== frameRef.current.contentWindow) return;
+      const data = event.data as { type?: string; route?: string } | null;
+      if (data?.type === "clonyfy-preview-nav" && typeof data.route === "string") {
+        setActiveRoute(data.route);
+      }
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, []);
+
+  const visiblePages = useMemo(() => {
+    const q = pageFilter.trim().toLowerCase();
+    return (pages || []).filter((route) => !q || route.toLowerCase().includes(q));
+  }, [pages, pageFilter]);
 
   const paidGateMessage = (err: unknown, feature: string) => {
     if (err instanceof ApiError && err.status === 403) {
@@ -175,12 +223,14 @@ export function CaptureDetails({
     }
     setBusy("preview");
     try {
-      const data = await previewClone(job.outDir);
-      // New tab: the interactive clone when available, otherwise the previous preview.
-      const interactive = await fetchInteractivePreviewUrl(job.outDir).catch(() => null);
-      const url =
-        interactive?.url ||
-        (data.url?.startsWith("http") ? data.url : pageLivePreviewUrl(job.outDir));
+      // New tab, on the page shown here: the interactive clone when it can be issued,
+      // otherwise the previous live preview (which needs the clone's site URL).
+      const interactive = await fetchInteractivePreviewUrl(job.outDir, activeRoute).catch(() => null);
+      let url = interactive?.url || "";
+      if (!url) {
+        const data = await previewClone(job.outDir);
+        url = data.url?.startsWith("http") ? data.url : pageLivePreviewUrl(job.outDir, activeRoute);
+      }
       window.open(url, "_blank", "noopener,noreferrer");
     } catch (err) {
       toast.error(
@@ -316,6 +366,56 @@ export function CaptureDetails({
                 </div>
               ))}
             </dl>
+            {canPreview && pages && pages.length > 0 && (
+              <section className="capture-pages" aria-label="Cloned pages">
+                <div className="capture-pages__head">
+                  <p className="capture-pages__title">
+                    <FileCheck2 size={15} aria-hidden="true" />
+                    Cloned pages
+                    <span className="capture-pages__count">{pages.length}</span>
+                  </p>
+                  {pages.length > 8 && (
+                    <label className="capture-pages__filter">
+                      <Search size={14} aria-hidden="true" />
+                      <input
+                        type="search"
+                        value={pageFilter}
+                        onChange={(event) => setPageFilter(event.target.value)}
+                        placeholder="Filter pages"
+                        aria-label="Filter cloned pages"
+                      />
+                    </label>
+                  )}
+                </div>
+                {visiblePages.length > 0 ? (
+                  <ul className="capture-pages__list">
+                    {visiblePages.map((route) => (
+                      <li key={route}>
+                        <button
+                          type="button"
+                          className="capture-pages__chip"
+                          aria-pressed={route === activeRoute}
+                          title={`Show ${route} in the preview`}
+                          onClick={() => {
+                            setActiveRoute(route);
+                            setPreviewRoute(route);
+                            setIframeError(false);
+                          }}
+                        >
+                          {route}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="capture-pages__empty">No cloned page matches “{pageFilter}”.</p>
+                )}
+                <p className="capture-pages__hint">
+                  Only these pages are in your clone. In the preview, point at a link to see
+                  whether it opens a cloned page.
+                </p>
+              </section>
+            )}
             {canPreview ? (
               <div className="overflow-hidden rounded-2xl border border-border">
                 {iframeError ? (
@@ -335,6 +435,7 @@ export function CaptureDetails({
                   </div>
                 ) : (
                   <iframe
+                    ref={frameRef}
                     title={`Preview ${job.domain}`}
                     src={previewSrc}
                     className="capture-preview-frame w-full bg-background"

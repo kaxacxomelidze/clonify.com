@@ -83,6 +83,17 @@ interface HelperCaptureOptions {
 declare function runHelperCapture(rawBundle: unknown, options: HelperCaptureOptions, events?: CloneRunEvents): Promise<CloneRunResult>;
 
 /**
+ * Another host of the same site family (shop.example.com or www.example.com for
+ * example.com) — not the site's own host.
+ */
+declare function isSiblingHost(host: string, origin: string): boolean;
+/**
+ * One probe per host: request a page on it without following redirects and check that
+ * it answers with a redirect to the same path on `origin`. Only public hosts are asked.
+ */
+declare function probeAliasHost(sampleUrl: string, origin: string, timeoutMs?: number): Promise<boolean>;
+
+/**
  * Clonyfy Helper bundles: what the browser extension captured in the user's own tab.
  *
  * Only the public, front-end layer may leave the browser (and reach this server): the
@@ -163,6 +174,8 @@ interface FinishContext {
         assets: number;
         network: number;
     }>;
+    /** Hosts found to redirect to the site (manifest → preview navigation). */
+    aliasHosts?: string[];
 }
 /**
  * Turn captured page records into a clone: final asset rewrite, server HTML for the
@@ -174,4 +187,4 @@ declare function finishClone(opts: ClonerOptions, records: PageRecord[], ctx: Fi
 /** Rebuild the Next.js project from persisted manifest + captured HTML (for exports after blob storage). */
 declare function regenerateCloneProject(outDir: string): Promise<void>;
 
-export { type CloneRunEvents, type CloneRunResult, type FinishContext, type HelperBundle, type HelperCaptureOptions, type MotionBackfillResult, NEEDS_HELPER_MARKER, backfillPageMedia, backfillScrollTimeline, findCredentialLeaks, finishClone, regenerateCloneProject, runClone, runHelperCapture, sanitizeHelperBundle };
+export { type CloneRunEvents, type CloneRunResult, type FinishContext, type HelperBundle, type HelperCaptureOptions, type MotionBackfillResult, NEEDS_HELPER_MARKER, backfillPageMedia, backfillScrollTimeline, findCredentialLeaks, finishClone, isSiblingHost, probeAliasHost, regenerateCloneProject, runClone, runHelperCapture, sanitizeHelperBundle };

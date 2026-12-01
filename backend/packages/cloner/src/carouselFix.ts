@@ -288,7 +288,13 @@ export function normalizeAllMotionStacksInDocument(): void {
     });
   }
 
-  function collapseStack(layers: Element[], seen: Set<Element>): void {
+  function collapseStack(candidates: Element[], seen: Set<Element>): void {
+    // Only the layers actually stacked on one another are alternatives. A sibling in normal
+    // flow (stripe.com's payment card: the "Jackson Hot Yoga" header above two stacked
+    // screens) is not — counting it let it win, and both real screens were hidden.
+    const rects = candidates.map((el) => el.getBoundingClientRect());
+    const layers = candidates.filter((_, i) => rects.some((r, j) => j !== i && rectsOverlapHeavily(rects[i], r)));
+    if (layers.length < 2) return;
     // Layers moved by the recorded scroll animation (stacked cards, step panels) overlap by
     // design — they are not carousel slides; hiding them would break the animation.
     if (layers.some((el) => el.closest('[data-clonyfy-st],[data-clonyfy-sr]') || el.querySelector('[data-clonyfy-st]'))) return;

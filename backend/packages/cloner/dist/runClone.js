@@ -4,17 +4,21 @@ import {
   backfillScrollTimeline,
   findCredentialLeaks,
   finishClone,
+  isSiblingHost,
+  probeAliasHost,
   regenerateCloneProject,
   runClone,
   runHelperCapture,
   sanitizeHelperBundle
-} from "./chunk-7RR4EDQ2.js";
+} from "./chunk-SVPQVGWS.js";
 export {
   NEEDS_HELPER_MARKER,
   backfillPageMedia,
   backfillScrollTimeline,
   findCredentialLeaks,
   finishClone,
+  isSiblingHost,
+  probeAliasHost,
   regenerateCloneProject,
   runClone,
   runHelperCapture,
