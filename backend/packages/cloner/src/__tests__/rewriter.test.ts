@@ -67,6 +67,20 @@ describe('rewriteHtml — asset URL rewriting', () => {
     else process.env.CLONYFY_PREFER_LIVE_MEDIA = prevPrefer;
   });
 
+  it('never maps links to other hosts\' home pages onto a root-path asset (tracking pixel)', () => {
+    const html = `<html><head></head><body>
+      <a href="https://support.example.com/">Get support</a>
+      <a href="https://status.example.com/">Status</a>
+      <img src="https://q.example.com/?cid=1&e=view"></body></html>`;
+    const out = rewriteHtml(record({
+      html,
+      assets: [{ originalUrl: 'https://q.example.com/?cid=1&e=view', localPath: '/_assets/pixel.gif' }],
+    }), ORIGIN);
+    expect(out).toContain('href="https://support.example.com/"');
+    expect(out).toContain('href="https://status.example.com/"');
+    expect(out).toContain('src="/_assets/pixel.gif"');
+  });
+
   it('rewrites <img src> to /_assets/ path', () => {
     const html = `<html><head></head><body><img src="https://example.com/photo.jpg"></body></html>`;
     const out = rewriteHtml(record({

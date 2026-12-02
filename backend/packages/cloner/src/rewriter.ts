@@ -126,9 +126,17 @@ function lookupAssetPath(assetMap: Map<string, string>, value: string, baseUrl: 
       const decodedPath = decodeURIComponent(pathname);
       if (assetMap.has(decodedPath)) return assetMap.get(decodedPath)!;
     } catch { /* ignore */ }
+    // Path-only fallback. Never for the bare root: every "https://other.host/" link
+    // would match a root-path asset (stripe.com: the q.stripe.com/?cid=… tracking
+    // pixel turned "Get support", "Register now", "Status" into links to a .gif).
+    // Absolute keys must also be on the same host.
+    if (pathname === '/' || !pathname) return null;
+    const host = new URL(abs).host;
     for (const [key, localPath] of assetMap) {
       try {
-        if (new URL(normalizeAssetLookupUrl(key), abs).pathname === pathname) return localPath;
+        const keyUrl = new URL(normalizeAssetLookupUrl(key), abs);
+        if (/^[a-z][a-z0-9+.-]*:\/\//i.test(key) && keyUrl.host !== host) continue;
+        if (keyUrl.pathname === pathname) return localPath;
       } catch {
         if (key.endsWith(pathname)) return localPath;
       }
