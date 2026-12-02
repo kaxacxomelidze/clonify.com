@@ -11478,16 +11478,102 @@ async function markHiddenUiLayers({ carouselSkip, settleMs }) {
   visit(document);
   return closedState.length;
 }
+async function settleStateLayers({ carouselSkip }) {
+  try {
+    for (const anim of document.getAnimations()) {
+      const ctor = anim.constructor?.name || "";
+      if (ctor !== "CSSTransition" && ctor !== "CSSAnimation") continue;
+      const timing = anim.effect?.getComputedTiming?.();
+      if (!timing || !Number.isFinite(Number(timing.endTime))) continue;
+      try {
+        anim.finish();
+      } catch {
+      }
+    }
+  } catch {
+  }
+  await new Promise((r) => requestAnimationFrame(() => r(null)));
+  const SKIP = '[data-clonyfy-ui-hidden],[data-clonyfy-stack-hidden],[data-clonyfy-st],[data-clonyfy-sr],[data-aos],[data-framer-appear-id],nav,header,footer,[role="navigation"],[role="dialog"]';
+  const GRAPHIC = /(?:^|[\s_-])[\w-]*(?:graphic|illustration|lottie|animation|demo|mockup)(?:[\s_-]|$)/i;
+  let marked = 0;
+  const hide = (el) => {
+    if (el.hasAttribute("data-clonyfy-state-hidden")) return;
+    el.setAttribute("data-clonyfy-state-hidden", "1");
+    el.style.setProperty("opacity", "0");
+    el.style.setProperty("visibility", "hidden");
+    marked++;
+  };
+  const opacityOf = (el, cs) => cs.visibility === "hidden" ? 0 : parseFloat(cs.opacity) || 0;
+  const skipped = (el) => !!el.closest(SKIP) || !!el.closest(carouselSkip);
+  const parents = /* @__PURE__ */ new Set();
+  document.querySelectorAll("body *").forEach((n) => {
+    if (n.childElementCount >= 2) parents.add(n);
+  });
+  for (const parent of parents) {
+    if (skipped(parent)) continue;
+    const kids = Array.from(parent.children).filter((c) => !/^(?:SCRIPT|STYLE|TEMPLATE|LINK)$/.test(c.tagName));
+    if (kids.length < 2 || kids.length > 12) continue;
+    const info = kids.map((el) => {
+      const cs = getComputedStyle(el);
+      const r = el.getBoundingClientRect();
+      return { el, r, op: opacityOf(el, cs), shown: cs.display !== "none" && r.width >= 8 && r.height >= 8 };
+    }).filter((k) => k.shown);
+    const used = /* @__PURE__ */ new Set();
+    for (const a of info) {
+      if (used.has(a.el)) continue;
+      const group = [a];
+      for (const b of info) {
+        if (b === a || used.has(b.el)) continue;
+        const ix = Math.max(0, Math.min(a.r.right, b.r.right) - Math.max(a.r.left, b.r.left));
+        const iy = Math.max(0, Math.min(a.r.bottom, b.r.bottom) - Math.max(a.r.top, b.r.top));
+        const areaA = a.r.width * a.r.height;
+        const areaB = b.r.width * b.r.height;
+        const small = Math.min(areaA, areaB);
+        const big = Math.max(areaA, areaB);
+        if (ix * iy >= small * 0.6 && big <= small * 2.2) group.push(b);
+      }
+      if (group.length < 2) continue;
+      group.forEach((g) => used.add(g.el));
+      if (group.every((g) => g.op >= 0.99)) continue;
+      const winner = group.reduce((best, g) => g.op > best.op ? g : best, group[0]);
+      if (winner.op < 0.05) continue;
+      const hasText = (el) => (el.textContent || "").replace(/\s+/g, "").length > 0;
+      const winnerText = hasText(winner.el);
+      for (const g of group) if (g !== winner && (winnerText || !hasText(g.el))) hide(g.el);
+      if (winner.op < 0.99) winner.el.style.setProperty("opacity", "1", "important");
+    }
+  }
+  document.querySelectorAll("body *").forEach((node) => {
+    const el = node;
+    if (el.hasAttribute("data-clonyfy-state-hidden") || skipped(el)) return;
+    const cs = getComputedStyle(el);
+    if (cs.display === "none" || opacityOf(el, cs) > 0.01) return;
+    const r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) return;
+    if (GRAPHIC.test(String(el.className || "")) && !String(el.className || "").includes("__")) return;
+    let host = el.parentElement;
+    for (let i = 0; host && i < 10; i++, host = host.parentElement) {
+      if (!GRAPHIC.test(typeof host.className === "string" ? host.className : "")) continue;
+      const hcs = getComputedStyle(host);
+      if (hcs.visibility !== "hidden" && parseFloat(hcs.opacity) > 0.05) {
+        hide(el);
+      }
+      return;
+    }
+  });
+  return marked;
+}
 function bakeStaticMediaVisibility(html) {
   let out = String(html || "");
   if (!out || /id=["']clonyfy-static-media-bake["']/.test(out)) return out;
   out = out.replace(/\sloading=(["'])lazy\1/gi, ' loading="eager"');
   out = stripRevealClasses(out);
-  const UI = ":not([data-clonyfy-ui-hidden]):not([data-clonyfy-ui-hidden] *)";
+  const UI = ":not([data-clonyfy-ui-hidden]):not([data-clonyfy-ui-hidden] *):not([data-clonyfy-state-hidden]):not([data-clonyfy-state-hidden] *)";
   const bakeCss = `<style id="clonyfy-static-media-bake">
 html,body,#__next,#root{opacity:1!important;visibility:visible!important}
 html.js,html.no-js,body.preload,body.loading,body.no-js{opacity:1!important;visibility:visible!important}
 [data-clonyfy-stack-hidden],[data-clonyfy-stack-hidden] *{display:none!important;visibility:hidden!important;opacity:0!important;pointer-events:none!important}
+[data-clonyfy-state-hidden]:not([data-clonyfy-sa]):not([data-clonyfy-st]):not([data-clonyfy-anim]){visibility:hidden!important;opacity:0!important;pointer-events:none!important}
 .opacity-0${UI},[class*="opacity-0"]:not([aria-hidden="true"]):not([data-clonyfy-stack-hidden])${UI}{opacity:1!important;visibility:visible!important}
 .invisible:not([aria-hidden="true"]):not([data-clonyfy-stack-hidden])${UI}{visibility:visible!important}
 [style*="opacity:0"]:not([aria-hidden="true"]):not([data-clonyfy-stack-hidden])${UI},[style*="opacity: 0"]:not([aria-hidden="true"]):not([data-clonyfy-stack-hidden])${UI}{opacity:1!important;visibility:visible!important}
@@ -12957,6 +13043,9 @@ async function capturePage(context, pageUrl, assetsDir, hooks = {}) {
       }
     }
     await page.evaluate(markHiddenUiLayers, { carouselSkip: CAROUSEL_SKIP_SELECTOR, settleMs: fastScroll ? 500 : 1500 }).catch((err) => logger.debug(`  [UI LAYER MARK WARN] ${err.message}`));
+    await page.evaluate(settleStateLayers, { carouselSkip: CAROUSEL_SKIP_SELECTOR }).then((n) => {
+      if (n) logger.debug(`  [STATE LAYERS] ${n} alternate/transient layer(s) kept hidden`);
+    }).catch((err) => logger.debug(`  [STATE LAYER WARN] ${err.message}`));
     await page.evaluate(async ({ carouselSkip }) => {
       const isZeroOpacity = (value) => {
         if (!value) return false;
@@ -13028,6 +13117,7 @@ async function capturePage(context, pageUrl, assetsDir, hooks = {}) {
         if (el.getAttribute("aria-hidden") === "true") return true;
         if (el.closest('[aria-hidden="true"]')) return true;
         if (el.closest("[data-clonyfy-ui-hidden]")) return true;
+        if (el.closest("[data-clonyfy-state-hidden]")) return true;
         if (isInteractionReveal(el)) return true;
         return false;
       };
@@ -15395,9 +15485,13 @@ function lookupAssetPath(assetMap, value, baseUrl) {
       if (assetMap.has(decodedPath)) return assetMap.get(decodedPath);
     } catch {
     }
+    if (pathname === "/" || !pathname) return null;
+    const host = new URL(abs).host;
     for (const [key, localPath] of assetMap) {
       try {
-        if (new URL(normalizeAssetLookupUrl(key), abs).pathname === pathname) return localPath;
+        const keyUrl = new URL(normalizeAssetLookupUrl(key), abs);
+        if (/^[a-z][a-z0-9+.-]*:\/\//i.test(key) && keyUrl.host !== host) continue;
+        if (keyUrl.pathname === pathname) return localPath;
       } catch {
         if (key.endsWith(pathname)) return localPath;
       }
@@ -16917,4 +17011,4 @@ export {
   finishClone,
   regenerateCloneProject
 };
-//# sourceMappingURL=chunk-SVPQVGWS.js.map
+//# sourceMappingURL=chunk-CJMVOJAI.js.map

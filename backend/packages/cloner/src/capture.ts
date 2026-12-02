@@ -604,6 +604,104 @@ async function markHiddenUiLayers({ carouselSkip, settleMs }: { carouselSkip: st
 }
 
 /**
+ * Animated graphics (product demos, bento cards) keep alternate states stacked in one
+ * box — "Order summary" under "Thank you!", a price pill that flies across — and fade
+ * between them. A capture taken mid-loop catches some of them half-faded; the Save As
+ * reveal then forced every one to opacity 1, so the clone showed all states on top of
+ * each other (see-through cards, stray labels) — something the real site never shows.
+ *
+ * 1. Finish in-flight CSS fades so nothing stays frozen half-transparent.
+ * 2. In each stack of overlapping same-size siblings where one is faded, keep the
+ *    most visible one and mark the others as hidden states.
+ * 3. Inside a visible animated graphic, a fully transparent piece is a transient
+ *    (pill, burst, cursor) waiting for its moment, not content to reveal.
+ */
+async function settleStateLayers({ carouselSkip }: { carouselSkip: string }): Promise<number> {
+  try {
+    for (const anim of document.getAnimations()) {
+      const ctor = anim.constructor?.name || '';
+      if (ctor !== 'CSSTransition' && ctor !== 'CSSAnimation') continue;
+      const timing = anim.effect?.getComputedTiming?.();
+      if (!timing || !Number.isFinite(Number(timing.endTime))) continue;
+      try { anim.finish(); } catch { /* ignore */ }
+    }
+  } catch { /* getAnimations unsupported */ }
+  await new Promise((r) => requestAnimationFrame(() => r(null)));
+
+  const SKIP = '[data-clonyfy-ui-hidden],[data-clonyfy-stack-hidden],[data-clonyfy-st],[data-clonyfy-sr],[data-aos],[data-framer-appear-id],nav,header,footer,[role="navigation"],[role="dialog"]';
+  const GRAPHIC = /(?:^|[\s_-])[\w-]*(?:graphic|illustration|lottie|animation|demo|mockup)(?:[\s_-]|$)/i;
+  let marked = 0;
+  const hide = (el: HTMLElement) => {
+    if (el.hasAttribute('data-clonyfy-state-hidden')) return;
+    el.setAttribute('data-clonyfy-state-hidden', '1');
+    // Not !important: a recorded animation track attached later may still drive it.
+    el.style.setProperty('opacity', '0');
+    el.style.setProperty('visibility', 'hidden');
+    marked++;
+  };
+  const opacityOf = (el: Element, cs: CSSStyleDeclaration) => (cs.visibility === 'hidden' ? 0 : parseFloat(cs.opacity) || 0);
+  const skipped = (el: Element) => !!el.closest(SKIP) || !!el.closest(carouselSkip);
+
+  // (2) Stacks of alternate states.
+  const parents = new Set<Element>();
+  document.querySelectorAll('body *').forEach((n) => { if (n.childElementCount >= 2) parents.add(n); });
+  for (const parent of parents) {
+    if (skipped(parent)) continue;
+    const kids = Array.from(parent.children).filter((c) => !/^(?:SCRIPT|STYLE|TEMPLATE|LINK)$/.test(c.tagName)) as HTMLElement[];
+    if (kids.length < 2 || kids.length > 12) continue;
+    const info = kids.map((el) => {
+      const cs = getComputedStyle(el);
+      const r = el.getBoundingClientRect();
+      return { el, r, op: opacityOf(el, cs), shown: cs.display !== 'none' && r.width >= 8 && r.height >= 8 };
+    }).filter((k) => k.shown);
+    const used = new Set<HTMLElement>();
+    for (const a of info) {
+      if (used.has(a.el)) continue;
+      const group = [a];
+      for (const b of info) {
+        if (b === a || used.has(b.el)) continue;
+        const ix = Math.max(0, Math.min(a.r.right, b.r.right) - Math.max(a.r.left, b.r.left));
+        const iy = Math.max(0, Math.min(a.r.bottom, b.r.bottom) - Math.max(a.r.top, b.r.top));
+        const areaA = a.r.width * a.r.height; const areaB = b.r.width * b.r.height;
+        const small = Math.min(areaA, areaB); const big = Math.max(areaA, areaB);
+        if (ix * iy >= small * 0.6 && big <= small * 2.2) group.push(b);
+      }
+      if (group.length < 2) continue;
+      group.forEach((g) => used.add(g.el));
+      // Only stacks that are actually switching states (one member not fully shown).
+      if (group.every((g) => g.op >= 0.99)) continue;
+      const winner = group.reduce((best, g) => (g.op > best.op ? g : best), group[0]);
+      if (winner.op < 0.05) continue; // nothing painted yet: leave to the reveal pass
+      // A text block under a bare decoration is unrevealed content, not an alternate state.
+      const hasText = (el: HTMLElement) => (el.textContent || '').replace(/\s+/g, '').length > 0;
+      const winnerText = hasText(winner.el);
+      for (const g of group) if (g !== winner && (winnerText || !hasText(g.el))) hide(g.el);
+      if (winner.op < 0.99) winner.el.style.setProperty('opacity', '1', 'important');
+    }
+  }
+
+  // (3) Transient pieces inside visible animated graphics.
+  document.querySelectorAll('body *').forEach((node) => {
+    const el = node as HTMLElement;
+    if (el.hasAttribute('data-clonyfy-state-hidden') || skipped(el)) return;
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none' || opacityOf(el, cs) > 0.01) return;
+    const r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) return;
+    // The graphic's own lazy/fade-in wrapper is content to reveal, not a transient.
+    if (GRAPHIC.test(String(el.className || '')) && !String(el.className || '').includes('__')) return;
+    let host: Element | null = el.parentElement;
+    for (let i = 0; host && i < 10; i++, host = host.parentElement) {
+      if (!GRAPHIC.test(typeof host.className === 'string' ? host.className : '')) continue;
+      const hcs = getComputedStyle(host);
+      if (hcs.visibility !== 'hidden' && parseFloat(hcs.opacity) > 0.05) { hide(el); }
+      return;
+    }
+  });
+  return marked;
+}
+
+/**
  * Save As–level bake: keep text and media visible without site JS.
  * Mirrors browser "Webpage, Complete" — freeze what was painted, don't re-hide it.
  */
@@ -619,11 +717,12 @@ export function bakeStaticMediaVisibility(html: string): string {
   out = stripRevealClasses(out);
 
   // `UI` = not inside an interface layer that stays hidden until opened.
-  const UI = ':not([data-clonyfy-ui-hidden]):not([data-clonyfy-ui-hidden] *)';
+  const UI = ':not([data-clonyfy-ui-hidden]):not([data-clonyfy-ui-hidden] *):not([data-clonyfy-state-hidden]):not([data-clonyfy-state-hidden] *)';
   const bakeCss = `<style id="clonyfy-static-media-bake">
 html,body,#__next,#root{opacity:1!important;visibility:visible!important}
 html.js,html.no-js,body.preload,body.loading,body.no-js{opacity:1!important;visibility:visible!important}
 [data-clonyfy-stack-hidden],[data-clonyfy-stack-hidden] *{display:none!important;visibility:hidden!important;opacity:0!important;pointer-events:none!important}
+[data-clonyfy-state-hidden]:not([data-clonyfy-sa]):not([data-clonyfy-st]):not([data-clonyfy-anim]){visibility:hidden!important;opacity:0!important;pointer-events:none!important}
 .opacity-0${UI},[class*="opacity-0"]:not([aria-hidden="true"]):not([data-clonyfy-stack-hidden])${UI}{opacity:1!important;visibility:visible!important}
 .invisible:not([aria-hidden="true"]):not([data-clonyfy-stack-hidden])${UI}{visibility:visible!important}
 [style*="opacity:0"]:not([aria-hidden="true"]):not([data-clonyfy-stack-hidden])${UI},[style*="opacity: 0"]:not([aria-hidden="true"]):not([data-clonyfy-stack-hidden])${UI}{opacity:1!important;visibility:visible!important}
@@ -2336,6 +2435,9 @@ export async function capturePage(
 
   await page.evaluate(markHiddenUiLayers, { carouselSkip: CAROUSEL_SKIP_SELECTOR, settleMs: fastScroll ? 500 : 1500 })
     .catch((err) => logger.debug(`  [UI LAYER MARK WARN] ${(err as Error).message}`));
+  await page.evaluate(settleStateLayers, { carouselSkip: CAROUSEL_SKIP_SELECTOR })
+    .then((n) => { if (n) logger.debug(`  [STATE LAYERS] ${n} alternate/transient layer(s) kept hidden`); })
+    .catch((err) => logger.debug(`  [STATE LAYER WARN] ${(err as Error).message}`));
   await page.evaluate(async ({ carouselSkip }: { fast: boolean; carouselSkip: string }) => {
 
     const isZeroOpacity = (value: string | null | undefined): boolean => {
@@ -2405,6 +2507,7 @@ export async function capturePage(
       if (el.getAttribute('aria-hidden') === 'true') return true;
       if (el.closest('[aria-hidden="true"]')) return true;
       if (el.closest('[data-clonyfy-ui-hidden]')) return true;
+      if (el.closest('[data-clonyfy-state-hidden]')) return true;
       if (isInteractionReveal(el)) return true;
       return false;
     };

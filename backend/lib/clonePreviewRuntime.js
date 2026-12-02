@@ -435,7 +435,7 @@ function navigationRuntime(CFG) {
         var d = link ? classify(link.href) : null;
         var text = !d ? '' : d.kind === 'cloned' ? 'Cloned page'
           : d.kind === 'missing' ? 'Not cloned'
-          : d.kind === 'external' ? 'External site' : '';
+          : d.kind === 'external' ? 'Not cloned · External site' : '';
         if (!text) { hide(); return; }
         try {
           ensure();

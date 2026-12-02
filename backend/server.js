@@ -4369,6 +4369,9 @@ async function materializeStaticWebsite(outDir) {
 // Archive Utility refuses to open it. archiver is a pure-JS streaming
 // implementation that always writes real PKZIP, identical on Mac/Linux/
 // Windows and Linux hosts, so every user's OS unzips it without complaint.
+// The crawl log is for us (server paths, request traces) — not part of the user's project.
+const INTERNAL_EXPORT_FILES = new Set(['cloner.log']);
+
 async function createCrossPlatformZip(srcDir, zipPath, { skipDirs = [], onProgress, compressionLevel } = {}) {
   if (!srcDir || !existsSync(srcDir)) throw new Error('ZIP source folder is missing');
   const { default: archiver } = await import('archiver');
@@ -4432,6 +4435,7 @@ async function createCrossPlatformZip(srcDir, zipPath, { skipDirs = [], onProgre
             if (skipDirs.includes(entry.name)) continue;
             walk(join(dir, entry.name), prefix ? `${prefix}/${entry.name}` : entry.name);
           } else if (entry.isFile()) {
+            if (!prefix && INTERNAL_EXPORT_FILES.has(entry.name)) continue;
             const name = prefix ? `${prefix}/${entry.name}` : entry.name;
             archive.file(join(dir, entry.name), { name });
           }
@@ -4732,6 +4736,7 @@ function listOutputFiles(outDir) {
         walk(abs);
       } else if (entry.isFile()) {
         const rel = relative(outDir, abs).replace(/\\/g, '/');
+        if (INTERNAL_EXPORT_FILES.has(rel)) continue;
         files.push({ abs, rel, size: statSync(abs).size });
       }
     }
