@@ -331,7 +331,7 @@ async function setupRecorder(page: Page, maxTriggers: number, maxAddHtml: number
       return ops;
     };
     // Hovering a control in one page section doesn't change another section — what does
-    // change there is that section's own looping animation (stripe.com's developer demo
+    // change there is that section's own looping animation (e.g. a code demo
     // while hovering the customer stories). Header/nav menus may render anywhere: kept.
     st.relevant = (ops: any[], triggerIndex: number) => {
       const trigger = document.querySelector(`[data-clonyfy-ix="${triggerIndex}"]`);
@@ -749,7 +749,7 @@ export async function recordNavInteractions(page: Page, pageUrl: string, budgetM
         // Triggers that are the open/selected one at rest (an accordion's first story, the
         // selected tab). Clicking a sibling makes the *app* switch; reverting the DOM alone
         // leaves the framework's state on the sibling and the next render brings it back —
-        // stripe.com's customer stories ended on the last story, half-collapsed. Clicking
+        // An accordion of stories ended on the last story, half-collapsed. Clicking
         // the original back restores the app's own state.
         const activeAtRest: number[] = await page.evaluate((count: number) => {
           const out: number[] = [];
@@ -770,7 +770,7 @@ export async function recordNavInteractions(page: Page, pageUrl: string, budgetM
         }, { active: activeAtRest, skip }).catch(() => -1);
         // Tabs/accordions switch on hover or on click: bring the original back the same way
         // (a hover-switched one by hovering it, else by clicking). Runs after every path that can switch one —
-        // the nav-CTA probe and blocked links included (stripe.com's "Read the story" link
+        // the nav-CTA probe and blocked links included (e.g. a "Read the story" link
         // also opens its row).
         const restoreActiveTrigger = async (trigger: number, ev: 'hover' | 'click' = 'click') => {
           if (!activeAtRest.length) return;
@@ -798,8 +798,8 @@ export async function recordNavInteractions(page: Page, pageUrl: string, budgetM
         await page.keyboard.press('Escape').catch(() => {});
         await page.mouse.move(restX, restY).catch(() => {});
         await page.evaluate(() => (window as any).__clonyfyIx?.start?.());
-        // Long enough to catch looping demos that step every second or two (stripe.com's
-        // developer graphic moves its cursor via inline CSS vars): seen in 400ms they were
+        // Long enough to catch looping demos that step every second or two (e.g.
+        // a developer graphic moving its cursor via inline CSS vars): seen in 400ms they were
         // missed, and every hover "changed" the page — no trigger got its click tried.
         await page.waitForTimeout(BASELINE_MS);
         await page.evaluate(() => (window as any).__clonyfyIx?.baseline?.());

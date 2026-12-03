@@ -3149,7 +3149,7 @@ function isAllowedLiveOriginUrl(rawUrl, targetOrigin) {
   }
 }
 
-// Many sites (griffin.com, pc.ge, stripe.com…) refuse to be framed via
+// Many sites (many large marketing sites) refuse to be framed via
 // X-Frame-Options or CSP frame-ancestors. Embedding them directly shows the
 // browser's "refused to connect" page, so probe once per origin and cache.
 const FRAMEABLE_CACHE_TTL_MS = 60 * 60 * 1000;
@@ -3734,7 +3734,7 @@ async function prepareHtmlForFigmaExport(html, outDir, filename = '') {
   });
   // Assets are served by figmaAssetReader via Playwright route interception —
   // inlining them as data URLs duplicates each reference and can exceed
-  // Chromium's page-content limits (e.g. 160MB+ for Stripe), killing the page.
+  // Chromium's page-content limits (e.g. 160MB+ for heavy marketing pages), killing the page.
   return String(out)
     .replace(/<script[^>]*data-clonyfy-scroll-reveal[^>]*>[\s\S]*?<\/script>/gi, '')
     .replace(/<style[^>]*id="clonyfy-scroll-reveal-style"[^>]*>[\s\S]*?<\/style>/gi, '');

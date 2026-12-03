@@ -65,7 +65,7 @@ export function normalizeAllMotionStacksInDocument(): void {
   }
 
   /**
-   * Inline text in normal flow (stripe.com section titles: `<h2 inline>Title.</h2><p inline>
+   * Inline text in normal flow (section titles such as `<h2 inline>Title.</h2><p inline>
    * Grey continuation…</p>`) shares one bounding box with its siblings while its line
    * fragments sit side by side — that's one sentence, not stacked alternatives.
    */
@@ -315,7 +315,7 @@ export function normalizeAllMotionStacksInDocument(): void {
 
   function collapseStack(candidates: Element[], seen: Set<Element>): void {
     // Only the layers actually stacked on one another are alternatives. A sibling in normal
-    // flow (stripe.com's payment card: the "Jackson Hot Yoga" header above two stacked
+    // flow (a product-demo card: its header above two stacked
     // screens) is not — counting it let it win, and both real screens were hidden.
     const layers = candidates.filter((el, i) => candidates.some((other, j) => j !== i && elementsOverlapHeavily(el, other)));
     if (layers.length < 2) return;
@@ -381,21 +381,21 @@ export function normalizeAllMotionStacksInDocument(): void {
     });
   }
 
-  /** Undo mistaken collapses of Stripe-style dual hero titles. */
+  /** Undo mistaken collapses of blend-mode layer pairs (a title painted twice, one copy blended). */
   function restoreHeroBlendLayersInDocument(): void {
-    document.querySelectorAll(
-      '.hero-section__title--foreground, .hero-section__title--background, [class*="title--foreground"], [class*="title--background"]',
-    ).forEach((node) => {
+    const blended = (n: Element | null) => {
+      if (!n) return false;
+      const m = window.getComputedStyle(n).mixBlendMode;
+      return !!m && m !== 'normal';
+    };
+    document.querySelectorAll('[data-clonyfy-stack-hidden]').forEach((node) => {
       const el = node as HTMLElement;
+      if (!blended(el) && !blended(el.nextElementSibling) && !blended(el.previousElementSibling)) return;
       el.removeAttribute('data-clonyfy-stack-hidden');
       el.style.removeProperty('display');
       el.style.removeProperty('visibility');
       el.style.removeProperty('opacity');
       el.style.removeProperty('pointer-events');
-      if (/title--foreground/i.test(String(el.className || ''))) {
-        el.style.setProperty('position', 'relative');
-        el.style.setProperty('z-index', '3');
-      }
     });
   }
 
@@ -414,7 +414,6 @@ export function domAssetUrlScore(url: string): number {
   if (/\.(png|jpe?g|webp|avif|gif|svg)(\?|$)/i.test(url)) return 10;
   if (/\.(css|woff2?|ttf|otf|eot)(\?|$)/i.test(url)) return 9;
   if (/cdn\.shopify|shopifycdn|shopify\.com\/.*\/assets/i.test(url)) return 9;
-  if (/images\.stripe|stripe\.com\/.*\.(png|jpe?g|webp|avif|gif|svg)/i.test(url)) return 9;
   if (/\/files\/|\/assets\/|\/media\/|\/images\//i.test(url)) return 7;
   return 1;
 }

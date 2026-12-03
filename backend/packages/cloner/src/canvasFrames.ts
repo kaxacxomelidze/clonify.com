@@ -125,7 +125,7 @@ export async function captureCanvasFrames(
   await page.locator(`canvas[data-clonyfy-canvas-id="${id}"]`).first()
     .scrollIntoViewIfNeeded({ timeout: 3000 }).catch(() => {});
   // The pointer may rest on the card holding the canvas (left there by earlier steps):
-  // its hover state would be baked into every frame (stripe.com: a purple expand button).
+  // its hover state would be baked into every frame (e.g. an expand button).
   // Off the page, nothing is hovered; then let hover transitions finish.
   await page.mouse.move(-10, -10).catch(() => {});
   await page.waitForTimeout(700); // also lets IO-gated animations resume after scrolling in

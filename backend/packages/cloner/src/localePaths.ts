@@ -1,5 +1,5 @@
 /**
- * Detect locale / market homepage variants that flood crawls (Stripe /es-us, /ae, …)
+ * Detect locale / market homepage variants that flood crawls (/es-us, /ae, …)
  * so we prefer real content routes from the primary site navigation.
  */
 
@@ -123,7 +123,7 @@ export function startLocalePrefix(startUrl: string): string | null {
 
 /**
  * The locale prefix a geo-localized site puts on its *own* navigation, or null.
- * Stripe serves `/` to a visitor in Germany with every menu link under `/en-de/…`
+ * A geo-localized site serves `/` to a visitor in Germany with every menu link under `/en-de/…`
  * (`/en-de/pricing`, `/en-de/payments`). Those are the site's real pages for that visitor,
  * not foreign-language copies — skipping them left clones without Pricing & co.
  * A prefix counts when it covers at least `minLinks` links and `minShare` of the
@@ -167,8 +167,8 @@ export function dominantLocalePrefix(
 
 /**
  * Skip locale market variants that are not part of the site we're cloning.
- * - Cloning `https://stripe.com/` → skip `/es-us`, `/ae`, `/fr/payments`
- * - Cloning `https://stripe.com/es-us` → keep `/es-us…`, skip other locales
+ * - Cloning `https://example.com/` → skip `/es-us`, `/ae`, `/fr/payments`
+ * - Cloning `https://example.com/es-us` → keep `/es-us…`, skip other locales
  * - Max / full-site clones keep every locale (sitemap often lists them all).
  */
 export function shouldSkipLocaleVariant(url: string, startUrl: string, fullSite = false): boolean {
