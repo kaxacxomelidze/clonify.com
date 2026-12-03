@@ -1149,6 +1149,24 @@ function normalizeAllMotionStacksInDocument() {
     const areaB = Math.max(1, b.width * b.height);
     return inter / Math.min(areaA, areaB) >= 0.45;
   }
+  function flowsInline(el) {
+    const cs = window.getComputedStyle(el);
+    return cs.display.startsWith("inline") && cs.display !== "inline-flex" && cs.display !== "inline-grid" && (cs.position === "static" || cs.position === "relative") && (!cs.transform || cs.transform === "none");
+  }
+  function elementsOverlapHeavily(a, b) {
+    if (!rectsOverlapHeavily(a.getBoundingClientRect(), b.getBoundingClientRect())) return false;
+    if (!flowsInline(a) && !flowsInline(b)) return true;
+    const fa = Array.from(a.getClientRects());
+    const fb = Array.from(b.getClientRects());
+    let inter = 0;
+    for (const r of fa) {
+      for (const s of fb) {
+        inter += Math.max(0, Math.min(r.right, s.right) - Math.max(r.left, s.left)) * Math.max(0, Math.min(r.bottom, s.bottom) - Math.max(r.top, s.top));
+      }
+    }
+    const area = (rs) => rs.reduce((n, r) => n + r.width * r.height, 0);
+    return inter / Math.max(1, Math.min(area(fa), area(fb))) >= 0.45;
+  }
   function looksLikeTextLayer(el) {
     const text = (el.textContent || "").replace(/\s+/g, " ").trim();
     if (text.length < 2 || text.length > 180) return false;
@@ -1309,11 +1327,10 @@ function normalizeAllMotionStacksInDocument() {
           if (seen.has(wrap)) return;
           const nested = Array.from(wrap.children).filter((el) => looksLikeTextLayer(el));
           if (nested.length < 2) return;
-          const rects2 = nested.map((el) => el.getBoundingClientRect());
           let overlapPairs2 = 0;
           for (let i = 0; i < nested.length; i++) {
             for (let j = i + 1; j < nested.length; j++) {
-              if (rectsOverlapHeavily(rects2[i], rects2[j])) overlapPairs2++;
+              if (elementsOverlapHeavily(nested[i], nested[j])) overlapPairs2++;
             }
           }
           if (overlapPairs2 < 1) return;
@@ -1321,11 +1338,10 @@ function normalizeAllMotionStacksInDocument() {
         });
         return;
       }
-      const rects = children.map((el) => el.getBoundingClientRect());
       let overlapPairs = 0;
       for (let i = 0; i < children.length; i++) {
         for (let j = i + 1; j < children.length; j++) {
-          if (rectsOverlapHeavily(rects[i], rects[j])) overlapPairs++;
+          if (elementsOverlapHeavily(children[i], children[j])) overlapPairs++;
         }
       }
       if (overlapPairs < 1) return;
@@ -1335,11 +1351,10 @@ function normalizeAllMotionStacksInDocument() {
       if (seen.has(parent)) return;
       const kids = Array.from(parent.children).filter((el) => looksLikeTextLayer(el));
       if (kids.length < 2 || kids.length > 12) return;
-      const rects = kids.map((el) => el.getBoundingClientRect());
       let heavy = 0;
       for (let i = 0; i < kids.length; i++) {
         for (let j = i + 1; j < kids.length; j++) {
-          if (rectsOverlapHeavily(rects[i], rects[j])) heavy++;
+          if (elementsOverlapHeavily(kids[i], kids[j])) heavy++;
         }
       }
       const maxPairs = kids.length * (kids.length - 1) / 2;
@@ -1348,8 +1363,7 @@ function normalizeAllMotionStacksInDocument() {
     });
   }
   function collapseStack(candidates, seen) {
-    const rects = candidates.map((el) => el.getBoundingClientRect());
-    const layers = candidates.filter((_, i) => rects.some((r, j) => j !== i && rectsOverlapHeavily(rects[i], r)));
+    const layers = candidates.filter((el, i) => candidates.some((other, j) => j !== i && elementsOverlapHeavily(el, other)));
     if (layers.length < 2) return;
     if (layers.some((el) => el.closest("[data-clonyfy-st],[data-clonyfy-sr]") || el.querySelector("[data-clonyfy-st]"))) return;
     let active = layers.find(
@@ -1448,6 +1462,7 @@ var MAX_TRIGGERS = IS_FAST_CLONE ? 14 : 28;
 var HOVER_WAIT_MS = IS_FAST_CLONE ? 260 : 340;
 var CLICK_WAIT_MS = IS_FAST_CLONE ? 300 : 400;
 var SETTLE_MS = IS_FAST_CLONE ? 120 : 160;
+var BASELINE_MS = IS_FAST_CLONE ? 1200 : 2e3;
 var DEFAULT_TIME_BUDGET_MS = IS_FAST_CLONE ? 1e4 : 28e3;
 var MAX_ADD_HTML = 25e4;
 var MAX_TOTAL_JSON = 12e5;
@@ -1728,6 +1743,18 @@ async function setupRecorder(page, maxTriggers, maxAddHtml) {
         ops.push({ k: "add", el: st.idx(node), p: st.idx(parent), b: next ? st.idx(next) : -1, h });
       }
       return ops;
+    };
+    st.relevant = (ops, triggerIndex) => {
+      const trigger = document.querySelector(`[data-clonyfy-ix="${triggerIndex}"]`);
+      if (!trigger || trigger.closest('header,nav,[role="navigation"],[role="banner"]')) return ops;
+      const section = trigger.closest('section,[role="region"],article');
+      if (!section || section === document.body) return ops;
+      return ops.filter((op) => {
+        const el = st.els[op.k === "add" ? op.p : op.el];
+        if (!el || !el.isConnected) return true;
+        if (ROOTS.has(el) || el.contains(section)) return true;
+        return section.contains(el);
+      });
     };
     st.revert = (ops) => {
       for (const op of ops) {
@@ -2121,13 +2148,54 @@ async function recordNavInteractions(page, pageUrl, budgetMs = DEFAULT_TIME_BUDG
         indexLabels[i] = String(t || "").replace(/\s+/g, " ").trim().slice(0, 80);
       }
       try {
+        const activeAtRest = await page.evaluate((count) => {
+          const out = [];
+          for (let j = 0; j < count; j++) {
+            const el = document.querySelector(`[data-clonyfy-ix="${j}"]`);
+            if (!el) continue;
+            if (["aria-expanded", "aria-selected", "aria-pressed"].some((a) => el.getAttribute(a) === "true")) out.push(j);
+          }
+          return out;
+        }, setup.count).catch(() => []);
+        const lostActiveTrigger = (skip) => page.evaluate(({ active, skip: skip2 }) => {
+          for (const j of active) {
+            if (j === skip2) continue;
+            const el = document.querySelector(`[data-clonyfy-ix="${j}"]`);
+            if (el && !["aria-expanded", "aria-selected", "aria-pressed"].some((a) => el.getAttribute(a) === "true")) return j;
+          }
+          return -1;
+        }, { active: activeAtRest, skip }).catch(() => -1);
+        const restoreActiveTrigger = async (trigger, ev = "click") => {
+          if (!activeAtRest.length) return;
+          let lost = await lostActiveTrigger(trigger);
+          if (lost < 0) return;
+          await page.evaluate(() => window.__clonyfyIx?.start?.()).catch(() => {
+          });
+          if (ev === "hover") {
+            await page.locator(`[data-clonyfy-ix="${lost}"]`).first().hover({ timeout: 900, force: true }).catch(() => {
+            });
+            await page.waitForTimeout(HOVER_WAIT_MS);
+            lost = await lostActiveTrigger(trigger);
+          }
+          if (lost >= 0) {
+            await page.locator(`[data-clonyfy-ix="${lost}"]`).first().click({ timeout: 900, force: true, noWaitAfter: true }).catch(() => {
+            });
+            await page.waitForTimeout(CLICK_WAIT_MS + 200);
+          }
+          await page.mouse.move(restX, restY).catch(() => {
+          });
+          await page.waitForTimeout(SETTLE_MS);
+          await page.evaluate(() => window.__clonyfyIx?.stop?.()).catch(() => {
+          });
+        };
         await probeNavCtas();
+        await restoreActiveTrigger(-1);
         await page.keyboard.press("Escape").catch(() => {
         });
         await page.mouse.move(restX, restY).catch(() => {
         });
         await page.evaluate(() => window.__clonyfyIx?.start?.());
-        await page.waitForTimeout(400);
+        await page.waitForTimeout(BASELINE_MS);
         await page.evaluate(() => window.__clonyfyIx?.baseline?.());
         for (let i = 0; i < setup.count; i++) {
           if (Date.now() - started > TIME_BUDGET_MS) break;
@@ -2145,6 +2213,9 @@ async function recordNavInteractions(page, pageUrl, budgetMs = DEFAULT_TIME_BUDG
           const hovered = await loc.hover({ timeout: 900 }).then(() => true).catch(() => false);
           if (hovered) await page.waitForTimeout(HOVER_WAIT_MS);
           let ops = await page.evaluate(() => window.__clonyfyIx.stop()).catch(() => []);
+          if (ops.length) {
+            ops = await page.evaluate(({ ops: ops2, i: i2 }) => window.__clonyfyIx?.relevant ? window.__clonyfyIx.relevant(ops2, i2) : ops2, { ops, i }).catch(() => ops);
+          }
           let pendingNav = await page.evaluate(() => {
             const st = window.__clonyfyIx;
             return st?.takePendingNav ? st.takePendingNav() : null;
@@ -2181,6 +2252,7 @@ async function recordNavInteractions(page, pageUrl, budgetMs = DEFAULT_TIME_BUDG
               });
               await page.keyboard.press("Escape").catch(() => {
               });
+              await restoreActiveTrigger(i, ev);
               if (ops.length) await page.evaluate((o) => window.__clonyfyIx?.revert?.(o), ops).catch(() => {
               });
               await page.evaluate(() => window.__clonyfyIx?.baseline?.()).catch(() => {
@@ -2200,6 +2272,7 @@ async function recordNavInteractions(page, pageUrl, budgetMs = DEFAULT_TIME_BUDG
           await page.keyboard.press("Escape").catch(() => {
           });
           await page.waitForTimeout(SETTLE_MS);
+          if (ops.length) await restoreActiveTrigger(i, ev);
           const finalized = ops.length ? await page.evaluate(({ ops: ops2, i: i2 }) => {
             const st = window.__clonyfyIx;
             if (!st) return [];
@@ -2286,10 +2359,10 @@ async function readCanvasPixels(page, id, large) {
     const canvas = document.querySelector(`canvas[data-clonyfy-canvas-id="${canvasId}"]`);
     if (!canvas || !canvas.width || !canvas.height) return { dataUrl: "", blank: true };
     try {
-      const probe = document.createElement("canvas");
-      probe.width = 48;
-      probe.height = 48;
-      const ctx = probe.getContext("2d");
+      const probe2 = document.createElement("canvas");
+      probe2.width = 48;
+      probe2.height = 48;
+      const ctx = probe2.getContext("2d");
       if (!ctx) return { dataUrl: "", blank: true };
       ctx.drawImage(canvas, 0, 0, 48, 48);
       const data = ctx.getImageData(0, 0, 48, 48).data;
@@ -11544,6 +11617,25 @@ async function settleStateLayers({ carouselSkip }) {
       if (winner.op < 0.99) winner.el.style.setProperty("opacity", "1", "important");
     }
   }
+  const inlineOpacity = (el) => {
+    const v = el.style.getPropertyValue("opacity");
+    return v === "" ? null : parseFloat(v);
+  };
+  for (const parent of parents) {
+    if (skipped(parent)) continue;
+    const kids = Array.from(parent.children);
+    if (kids.length < 2 || kids.length > 6) continue;
+    const ops = kids.map(inlineOpacity);
+    const onRects = kids.filter((_, i) => ops[i] !== null && ops[i] >= 0.99).map((el) => el.getBoundingClientRect());
+    if (!onRects.length) continue;
+    const overlapsOn = (r) => onRects.some((q) => Math.min(r.right, q.right) - Math.max(r.left, q.left) > 1 && Math.min(r.bottom, q.bottom) - Math.max(r.top, q.top) > 1);
+    const off = kids.filter((el, i) => ops[i] !== null && ops[i] <= 0.01 && getComputedStyle(el).display !== "none" && overlapsOn(el.getBoundingClientRect()));
+    if (!off.length) continue;
+    kids.forEach((el, i) => {
+      if (ops[i] !== null) el.setAttribute("data-clonyfy-crossfade", "");
+    });
+    marked += off.length;
+  }
   document.querySelectorAll("body *").forEach((node) => {
     const el = node;
     if (el.hasAttribute("data-clonyfy-state-hidden") || skipped(el)) return;
@@ -11569,7 +11661,7 @@ function bakeStaticMediaVisibility(html) {
   if (!out || /id=["']clonyfy-static-media-bake["']/.test(out)) return out;
   out = out.replace(/\sloading=(["'])lazy\1/gi, ' loading="eager"');
   out = stripRevealClasses(out);
-  const UI = ":not([data-clonyfy-ui-hidden]):not([data-clonyfy-ui-hidden] *):not([data-clonyfy-state-hidden]):not([data-clonyfy-state-hidden] *)";
+  const UI = ":not([data-clonyfy-ui-hidden]):not([data-clonyfy-ui-hidden] *):not([data-clonyfy-state-hidden]):not([data-clonyfy-state-hidden] *):not([data-clonyfy-crossfade]):not([data-clonyfy-crossfade] *)";
   const bakeCss = `<style id="clonyfy-static-media-bake">
 html,body,#__next,#root{opacity:1!important;visibility:visible!important}
 html.js,html.no-js,body.preload,body.loading,body.no-js{opacity:1!important;visibility:visible!important}
@@ -12569,6 +12661,13 @@ async function capturePage(context, pageUrl, assetsDir, hooks = {}) {
         }
         if (clickTargets.length > 0) {
           logger.debug(`  [INTERACT] Clicking ${clickTargets.length} interactive element(s) to surface API calls`);
+          const ACTIVE_ATTRS = ["aria-expanded", "aria-selected", "aria-pressed"];
+          await page.evaluate((attrs) => {
+            document.querySelectorAll('[aria-controls],[role="tab"]').forEach((el) => {
+              if (attrs.some((a) => el.getAttribute(a) === "true")) el.setAttribute("data-clonyfy-rest-active", "");
+            });
+          }, ACTIVE_ATTRS).catch(() => {
+          });
           for (const target of clickTargets) {
             try {
               const el = await page.locator(`${target.selector}`).nth(target.idx);
@@ -12578,6 +12677,20 @@ async function capturePage(context, pageUrl, assetsDir, hooks = {}) {
             } catch {
             }
           }
+          const restIdle = page.locator("[data-clonyfy-rest-active]");
+          const restCount = Math.min(await restIdle.count().catch(() => 0), 12);
+          for (let k = 0; k < restCount; k++) {
+            const el = restIdle.nth(k);
+            const lost = await el.evaluate((node, attrs) => !attrs.some((a) => node.getAttribute(a) === "true"), ACTIVE_ATTRS).catch(() => false);
+            if (!lost) continue;
+            await el.click({ timeout: 2e3, force: true, noWaitAfter: true }).catch(() => {
+            });
+            await page.waitForTimeout(300);
+          }
+          await page.evaluate(() => {
+            document.querySelectorAll("[data-clonyfy-rest-active]").forEach((el) => el.removeAttribute("data-clonyfy-rest-active"));
+          }).catch(() => {
+          });
           await page.waitForLoadState("networkidle", { timeout: IS_FAST ? 2e3 : 6e3 }).catch(() => {
           });
         }
@@ -13124,6 +13237,7 @@ async function capturePage(context, pageUrl, assetsDir, hooks = {}) {
         if (el.closest('[aria-hidden="true"]')) return true;
         if (el.closest("[data-clonyfy-ui-hidden]")) return true;
         if (el.closest("[data-clonyfy-state-hidden]")) return true;
+        if (el.closest("[data-clonyfy-crossfade]")) return true;
         if (isInteractionReveal(el)) return true;
         return false;
       };
@@ -14201,6 +14315,89 @@ function shouldSkipLocaleVariant(url, startUrl, fullSite = false) {
   return segs[0].toLowerCase() !== startPrefix;
 }
 
+// src/geoPin.ts
+var CANDIDATES = [
+  { country: "US" },
+  { country: "us", locale: "en-US" },
+  { geo_country: "US", locale: "en_US" }
+];
+var BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+var PROBE_TIMEOUT_MS = 12e3;
+function hrefsOf(html, base) {
+  const out = [];
+  const re = /<a\b[^>]*?\shref\s*=\s*["']([^"'#]+)["']/gi;
+  let m;
+  while ((m = re.exec(html)) && out.length < 600) {
+    try {
+      out.push(new URL(m[1], base).href);
+    } catch {
+    }
+  }
+  return out;
+}
+function localeOf(pathname) {
+  const first = pathSegments(pathname)[0];
+  return first && isLocaleSegment(first) ? first.toLowerCase() : null;
+}
+async function probe(url, cookies) {
+  const headers = {
+    "User-Agent": BROWSER_UA,
+    "Accept": "text/html,application/xhtml+xml",
+    "Accept-Language": "en-US,en;q=0.9"
+  };
+  if (cookies) headers.Cookie = Object.entries(cookies).map(([k, v]) => `${k}=${v}`).join("; ");
+  const res = await safeFetch(url, { headers, redirect: "manual", signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
+  const origin = new URL(url).origin;
+  if (res.status >= 300 && res.status < 400) {
+    await res.body?.cancel().catch(() => {
+    });
+    const loc = res.headers.get("location");
+    if (!loc) return { locale: null, ok: false };
+    const target = new URL(loc, url);
+    if (target.origin !== origin) return { locale: null, ok: false };
+    return { locale: localeOf(target.pathname), ok: false };
+  }
+  if (!res.ok) {
+    await res.body?.cancel().catch(() => {
+    });
+    return { locale: null, ok: false };
+  }
+  const html = (await res.text()).slice(0, 3e6);
+  return { locale: dominantLocalePrefix(hrefsOf(html, url), origin), ok: true };
+}
+async function findGeoPinCookies(startUrl, log = () => {
+}) {
+  let url;
+  try {
+    url = new URL(startUrl);
+  } catch {
+    return [];
+  }
+  if (startLocalePrefix(startUrl)) return [];
+  let plain;
+  try {
+    plain = await probe(url.href, null);
+  } catch {
+    return [];
+  }
+  if (!plain.locale) return [];
+  for (const set of CANDIDATES) {
+    let pinned;
+    try {
+      pinned = await probe(url.href, set);
+    } catch {
+      continue;
+    }
+    if (pinned.ok && !pinned.locale) {
+      log(`  [REGION] ${url.host} serves this server's location (/${plain.locale}); cloning the site as requested (${Object.keys(set).join(", ")} cookie)`);
+      const domain = url.hostname.replace(/^www\./, "");
+      return Object.entries(set).map(([name, value]) => ({ name, value, domain: `.${domain}`, path: "/" }));
+    }
+  }
+  log(`  [REGION] ${url.host} serves this server's location (/${plain.locale}); no way to request the default version \u2014 cloning that one`);
+  return [];
+}
+
 // src/crawler.ts
 var NON_PAGE_EXTS2 = /* @__PURE__ */ new Set([
   ".7z",
@@ -14817,6 +15014,11 @@ async function crawl(opts, assetsDir, onPage, hooks = {}) {
     }
     await relaunching;
   };
+  const geoPin = await findGeoPinCookies(opts.url, (msg) => logger.info(msg)).catch(() => []);
+  const pinContext = async (ctx) => {
+    if (geoPin.length) await ctx.addCookies(geoPin).catch(() => {
+    });
+  };
   const startNorm = normalizePageUrl(opts.url);
   let siteLocale = startLocalePrefix(opts.url);
   let localeStartUrl = opts.url;
@@ -14938,6 +15140,7 @@ async function crawl(opts, assetsDir, onPage, hooks = {}) {
             "Accept-Language": "en-US,en;q=0.9"
           }
         });
+        await pinContext(context);
         context.on("download", (download) => {
           logger.debug(`  [SKIP] ${clean}: triggered a download (${download.suggestedFilename()})`);
           download.cancel().catch(() => {
@@ -15062,6 +15265,7 @@ async function crawl(opts, assetsDir, onPage, hooks = {}) {
                   serviceWorkers: "block",
                   extraHTTPHeaders: { "Accept-Language": "en-US,en;q=0.9" }
                 });
+                await pinContext(context);
                 const retry = await capturePage(context, clean, assetsDir, {
                   ...hooks,
                   ...hooks.aliasHosts ? { siteLinkResolver: (link) => hooks.aliasHosts.toSiteUrl(link) } : {}
@@ -17017,4 +17221,4 @@ export {
   finishClone,
   regenerateCloneProject
 };
-//# sourceMappingURL=chunk-QRPROOU6.js.map
+//# sourceMappingURL=chunk-EDE4FUEJ.js.map

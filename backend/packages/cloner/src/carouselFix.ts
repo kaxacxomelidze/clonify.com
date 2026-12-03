@@ -64,6 +64,34 @@ export function normalizeAllMotionStacksInDocument(): void {
     return inter / Math.min(areaA, areaB) >= 0.45;
   }
 
+  /**
+   * Inline text in normal flow (stripe.com section titles: `<h2 inline>Title.</h2><p inline>
+   * Grey continuation…</p>`) shares one bounding box with its siblings while its line
+   * fragments sit side by side — that's one sentence, not stacked alternatives.
+   */
+  function flowsInline(el: Element): boolean {
+    const cs = window.getComputedStyle(el);
+    return cs.display.startsWith('inline') && cs.display !== 'inline-flex' && cs.display !== 'inline-grid'
+      && (cs.position === 'static' || cs.position === 'relative')
+      && (!cs.transform || cs.transform === 'none');
+  }
+
+  function elementsOverlapHeavily(a: Element, b: Element): boolean {
+    if (!rectsOverlapHeavily(a.getBoundingClientRect(), b.getBoundingClientRect())) return false;
+    if (!flowsInline(a) && !flowsInline(b)) return true;
+    const fa = Array.from(a.getClientRects());
+    const fb = Array.from(b.getClientRects());
+    let inter = 0;
+    for (const r of fa) {
+      for (const s of fb) {
+        inter += Math.max(0, Math.min(r.right, s.right) - Math.max(r.left, s.left))
+          * Math.max(0, Math.min(r.bottom, s.bottom) - Math.max(r.top, s.top));
+      }
+    }
+    const area = (rs: DOMRect[]) => rs.reduce((n, r) => n + r.width * r.height, 0);
+    return inter / Math.max(1, Math.min(area(fa), area(fb))) >= 0.45;
+  }
+
   function looksLikeTextLayer(el: Element): boolean {
     const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
     if (text.length < 2 || text.length > 180) return false;
@@ -247,11 +275,10 @@ export function normalizeAllMotionStacksInDocument(): void {
           if (seen.has(wrap)) return;
           const nested = Array.from(wrap.children).filter((el) => looksLikeTextLayer(el)) as Element[];
           if (nested.length < 2) return;
-          const rects = nested.map((el) => el.getBoundingClientRect());
           let overlapPairs = 0;
           for (let i = 0; i < nested.length; i++) {
             for (let j = i + 1; j < nested.length; j++) {
-              if (rectsOverlapHeavily(rects[i], rects[j])) overlapPairs++;
+              if (elementsOverlapHeavily(nested[i], nested[j])) overlapPairs++;
             }
           }
           if (overlapPairs < 1) return;
@@ -260,11 +287,10 @@ export function normalizeAllMotionStacksInDocument(): void {
         return;
       }
 
-      const rects = children.map((el) => el.getBoundingClientRect());
       let overlapPairs = 0;
       for (let i = 0; i < children.length; i++) {
         for (let j = i + 1; j < children.length; j++) {
-          if (rectsOverlapHeavily(rects[i], rects[j])) overlapPairs++;
+          if (elementsOverlapHeavily(children[i], children[j])) overlapPairs++;
         }
       }
       if (overlapPairs < 1) return;
@@ -275,11 +301,10 @@ export function normalizeAllMotionStacksInDocument(): void {
       if (seen.has(parent)) return;
       const kids = Array.from(parent.children).filter((el) => looksLikeTextLayer(el)) as Element[];
       if (kids.length < 2 || kids.length > 12) return;
-      const rects = kids.map((el) => el.getBoundingClientRect());
       let heavy = 0;
       for (let i = 0; i < kids.length; i++) {
         for (let j = i + 1; j < kids.length; j++) {
-          if (rectsOverlapHeavily(rects[i], rects[j])) heavy++;
+          if (elementsOverlapHeavily(kids[i], kids[j])) heavy++;
         }
       }
       const maxPairs = (kids.length * (kids.length - 1)) / 2;
@@ -292,8 +317,7 @@ export function normalizeAllMotionStacksInDocument(): void {
     // Only the layers actually stacked on one another are alternatives. A sibling in normal
     // flow (stripe.com's payment card: the "Jackson Hot Yoga" header above two stacked
     // screens) is not — counting it let it win, and both real screens were hidden.
-    const rects = candidates.map((el) => el.getBoundingClientRect());
-    const layers = candidates.filter((_, i) => rects.some((r, j) => j !== i && rectsOverlapHeavily(rects[i], r)));
+    const layers = candidates.filter((el, i) => candidates.some((other, j) => j !== i && elementsOverlapHeavily(el, other)));
     if (layers.length < 2) return;
     // Layers moved by the recorded scroll animation (stacked cards, step panels) overlap by
     // design — they are not carousel slides; hiding them would break the animation.

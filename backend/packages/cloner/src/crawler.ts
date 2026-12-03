@@ -27,6 +27,7 @@ import type { ArtifactWrittenEvent, AssetEntry, ClonerOptions, PageRecord } from
 import { isThinSpaShell } from './captureQuality.js';
 import { BotProtectionError, noteBotProtection, noteRefusal } from './botProtection.js';
 import { AliasHostRegistry } from './siteAliases.js';
+import { findGeoPinCookies, type PinCookie } from './geoPin.js';
 
 export { isLocaleOnlyPath, isLocalePrefixedPath, shouldSkipLocaleVariant } from './localePaths.js';
 export { isFastCloneProfile, isServerlessRuntime } from './serverlessBudget.js';
@@ -790,6 +791,12 @@ export async function crawl(
     await relaunching;
   };
 
+  // Clone the version of the site the user asked for, not the clone server's region.
+  const geoPin: PinCookie[] = await findGeoPinCookies(opts.url, (msg) => logger.info(msg)).catch(() => []);
+  const pinContext = async (ctx: { addCookies: (cookies: PinCookie[]) => Promise<void> }) => {
+    if (geoPin.length) await ctx.addCookies(geoPin).catch(() => {});
+  };
+
   const startNorm = normalizePageUrl(opts.url);
   // Geo-localized sites (Stripe from a German server) put their own menu under a locale
   // prefix (/en-de/pricing). Once the start page shows that, crawl the prefix as the site.
@@ -930,6 +937,7 @@ export async function crawl(
             'Accept-Language': 'en-US,en;q=0.9',
           },
         });
+        await pinContext(context);
 
         // Abort any navigation that triggers a file download — catches redirect
         // chains that resolve to PDFs or binaries not detectable by URL alone.
@@ -1074,6 +1082,7 @@ export async function crawl(
                   serviceWorkers: 'block',
                   extraHTTPHeaders: { 'Accept-Language': 'en-US,en;q=0.9' },
                 });
+                await pinContext(context);
                 const retry = await capturePage(context, clean, assetsDir, {
                   ...hooks,
                   ...(hooks.aliasHosts ? { siteLinkResolver: (link: string) => hooks.aliasHosts!.toSiteUrl(link) } : {}),
