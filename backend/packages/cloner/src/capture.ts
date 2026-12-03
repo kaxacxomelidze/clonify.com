@@ -953,6 +953,13 @@ export async function capturePage(
     ? Math.max(MAX_ASSET_BYTES, 8 * 1024 * 1024)
     : MAX_ASSET_BYTES;
   const page = await context.newPage();
+  // Debug aid: reproduce slow hosted capture machines locally (e.g. CLONYFY_CPU_THROTTLE=4).
+  const cpuThrottle = Number(process.env.CLONYFY_CPU_THROTTLE || 0);
+  if (cpuThrottle > 1) {
+    await context.newCDPSession(page)
+      .then((cdp) => cdp.send('Emulation.setCPUThrottlingRate', { rate: cpuThrottle }))
+      .catch(() => {});
+  }
   await page.setExtraHTTPHeaders({
     'Accept-Language': 'en-US,en;q=0.9',
   });

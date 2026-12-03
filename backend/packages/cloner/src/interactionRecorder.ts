@@ -488,7 +488,11 @@ async function resolveItems(page: Page, items: RawItem[]): Promise<FinalItem[]> 
     const tagOf = new Map<Element, string>();
     const resolveEl = (ref: any, trigger: Element): Element | string | null => {
       if (!ref) return null;
-      if (ref.s === 'html' || ref.s === 'body' || ref.s === 'head' || ref.s === 'self') return ref.s;
+      // A 'body' ref with a path points at a descendant of <body>, not at <body> itself:
+      // collapsing it applied unrelated class changes (e.g. other sections' animation
+      // states) to <body> on replay.
+      if (ref.s === 'html' || ref.s === 'head' || ref.s === 'self') return ref.s;
+      if (ref.s === 'body' && !(ref.p && ref.p.length)) return 'body';
       let x: Element | null = ref.s === 'root' ? root : document.body;
       for (const i of ref.p as number[]) {
         x = x ? (x.children[i] ?? null) : null;
