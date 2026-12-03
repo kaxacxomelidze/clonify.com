@@ -1884,7 +1884,8 @@ async function resolveItems(page, items) {
     const tagOf = /* @__PURE__ */ new Map();
     const resolveEl = (ref, trigger) => {
       if (!ref) return null;
-      if (ref.s === "html" || ref.s === "body" || ref.s === "head" || ref.s === "self") return ref.s;
+      if (ref.s === "html" || ref.s === "head" || ref.s === "self") return ref.s;
+      if (ref.s === "body" && !(ref.p && ref.p.length)) return "body";
       let x = ref.s === "root" ? root : document.body;
       for (const i of ref.p) {
         x = x ? x.children[i] ?? null : null;
@@ -11736,6 +11737,11 @@ async function capturePage(context, pageUrl, assetsDir, hooks = {}) {
   const domAssetCap = deepMedia ? IS_FAST ? SHOPIFY_DOM_ASSET_CAP : 900 : IS_FAST ? SERVERLESS_DOM_ASSET_CAP : Infinity;
   const maxAssetBytes = deepMedia && IS_FAST ? Math.max(MAX_ASSET_BYTES, 8 * 1024 * 1024) : MAX_ASSET_BYTES;
   const page = await context.newPage();
+  const cpuThrottle = Number(process.env.CLONYFY_CPU_THROTTLE || 0);
+  if (cpuThrottle > 1) {
+    await context.newCDPSession(page).then((cdp) => cdp.send("Emulation.setCPUThrottlingRate", { rate: cpuThrottle })).catch(() => {
+    });
+  }
   await page.setExtraHTTPHeaders({
     "Accept-Language": "en-US,en;q=0.9"
   });
@@ -17011,4 +17017,4 @@ export {
   finishClone,
   regenerateCloneProject
 };
-//# sourceMappingURL=chunk-CJMVOJAI.js.map
+//# sourceMappingURL=chunk-QRPROOU6.js.map
