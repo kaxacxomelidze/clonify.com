@@ -34,6 +34,8 @@ const MAX_TRIGGERS = IS_FAST_CLONE ? 14 : 28;
 const HOVER_WAIT_MS = IS_FAST_CLONE ? 260 : 340;
 const CLICK_WAIT_MS = IS_FAST_CLONE ? 300 : 400;
 const SETTLE_MS = IS_FAST_CLONE ? 120 : 160;
+/** Idle watch before recording: whatever changes on its own is noise, not a reaction. */
+const BASELINE_MS = IS_FAST_CLONE ? 1_200 : 2_000;
 const DEFAULT_TIME_BUDGET_MS = IS_FAST_CLONE ? 10_000 : 28_000;
 const MAX_ADD_HTML = 250_000;
 const MAX_TOTAL_JSON = 1_200_000;
@@ -327,6 +329,21 @@ async function setupRecorder(page: Page, maxTriggers: number, maxAddHtml: number
         ops.push({ k: 'add', el: st.idx(node), p: st.idx(parent), b: next ? st.idx(next) : -1, h });
       }
       return ops;
+    };
+    // Hovering a control in one page section doesn't change another section — what does
+    // change there is that section's own looping animation (stripe.com's developer demo
+    // while hovering the customer stories). Header/nav menus may render anywhere: kept.
+    st.relevant = (ops: any[], triggerIndex: number) => {
+      const trigger = document.querySelector(`[data-clonyfy-ix="${triggerIndex}"]`);
+      if (!trigger || trigger.closest('header,nav,[role="navigation"],[role="banner"]')) return ops;
+      const section = trigger.closest('section,[role="region"],article');
+      if (!section || section === document.body) return ops;
+      return ops.filter((op) => {
+        const el: Element | undefined = st.els[op.k === 'add' ? op.p : op.el];
+        if (!el || !el.isConnected) return true;
+        if (ROOTS.has(el) || el.contains(section)) return true;
+        return section.contains(el);
+      });
     };
     st.revert = (ops: any[]) => {
       for (const op of ops) {
@@ -729,13 +746,62 @@ export async function recordNavInteractions(page: Page, pageUrl: string, budgetM
       }
 
       try {
+        // Triggers that are the open/selected one at rest (an accordion's first story, the
+        // selected tab). Clicking a sibling makes the *app* switch; reverting the DOM alone
+        // leaves the framework's state on the sibling and the next render brings it back —
+        // stripe.com's customer stories ended on the last story, half-collapsed. Clicking
+        // the original back restores the app's own state.
+        const activeAtRest: number[] = await page.evaluate((count: number) => {
+          const out: number[] = [];
+          for (let j = 0; j < count; j++) {
+            const el = document.querySelector(`[data-clonyfy-ix="${j}"]`);
+            if (!el) continue;
+            if (['aria-expanded', 'aria-selected', 'aria-pressed'].some((a) => el.getAttribute(a) === 'true')) out.push(j);
+          }
+          return out;
+        }, setup.count).catch(() => []);
+        const lostActiveTrigger = (skip: number): Promise<number> => page.evaluate(({ active, skip }: { active: number[]; skip: number }) => {
+          for (const j of active) {
+            if (j === skip) continue;
+            const el = document.querySelector(`[data-clonyfy-ix="${j}"]`);
+            if (el && !['aria-expanded', 'aria-selected', 'aria-pressed'].some((a) => el.getAttribute(a) === 'true')) return j;
+          }
+          return -1;
+        }, { active: activeAtRest, skip }).catch(() => -1);
+        // Tabs/accordions switch on hover or on click: bring the original back the same way
+        // (a hover-switched one by hovering it, else by clicking). Runs after every path that can switch one —
+        // the nav-CTA probe and blocked links included (stripe.com's "Read the story" link
+        // also opens its row).
+        const restoreActiveTrigger = async (trigger: number, ev: 'hover' | 'click' = 'click') => {
+          if (!activeAtRest.length) return;
+          let lost = await lostActiveTrigger(trigger);
+          if (lost < 0) return;
+          await page.evaluate(() => (window as any).__clonyfyIx?.start?.()).catch(() => {});
+          if (ev === 'hover') {
+            await page.locator(`[data-clonyfy-ix="${lost}"]`).first().hover({ timeout: 900, force: true }).catch(() => {});
+            await page.waitForTimeout(HOVER_WAIT_MS);
+            lost = await lostActiveTrigger(trigger);
+          }
+          if (lost >= 0) {
+            await page.locator(`[data-clonyfy-ix="${lost}"]`).first().click({ timeout: 900, force: true, noWaitAfter: true }).catch(() => {});
+            await page.waitForTimeout(CLICK_WAIT_MS + 200);
+          }
+          await page.mouse.move(restX, restY).catch(() => {});
+          await page.waitForTimeout(SETTLE_MS);
+          await page.evaluate(() => (window as any).__clonyfyIx?.stop?.()).catch(() => {});
+        };
+
         // Probe known nav CTAs first (Login / Get started) while the page is healthy.
         await probeNavCtas();
+        await restoreActiveTrigger(-1);
 
         await page.keyboard.press('Escape').catch(() => {});
         await page.mouse.move(restX, restY).catch(() => {});
         await page.evaluate(() => (window as any).__clonyfyIx?.start?.());
-        await page.waitForTimeout(400);
+        // Long enough to catch looping demos that step every second or two (stripe.com's
+        // developer graphic moves its cursor via inline CSS vars): seen in 400ms they were
+        // missed, and every hover "changed" the page — no trigger got its click tried.
+        await page.waitForTimeout(BASELINE_MS);
         await page.evaluate(() => (window as any).__clonyfyIx?.baseline?.());
 
         for (let i = 0; i < setup.count; i++) {
@@ -756,6 +822,11 @@ export async function recordNavInteractions(page: Page, pageUrl: string, budgetM
           const hovered = await loc.hover({ timeout: 900 }).then(() => true).catch(() => false);
           if (hovered) await page.waitForTimeout(HOVER_WAIT_MS);
           let ops: any[] = await page.evaluate(() => (window as any).__clonyfyIx.stop()).catch(() => []);
+          if (ops.length) {
+            ops = await page.evaluate(({ ops, i }: { ops: any[]; i: number }) => (
+              (window as any).__clonyfyIx?.relevant ? (window as any).__clonyfyIx.relevant(ops, i) : ops
+            ), { ops, i }).catch(() => ops);
+          }
           let pendingNav: string | null = await page.evaluate(() => {
             const st = (window as any).__clonyfyIx;
             return st?.takePendingNav ? st.takePendingNav() : null;
@@ -796,6 +867,7 @@ export async function recordNavInteractions(page: Page, pageUrl: string, budgetM
               logger.debug(`  [INTERACTIONS] blocked navigation to ${pendingNav} — page intact, no reload`);
               await page.mouse.move(restX, restY).catch(() => {});
               await page.keyboard.press('Escape').catch(() => {});
+              await restoreActiveTrigger(i, ev);
               if (ops.length) await page.evaluate((o: any[]) => (window as any).__clonyfyIx?.revert?.(o), ops).catch(() => {});
               await page.evaluate(() => (window as any).__clonyfyIx?.baseline?.()).catch(() => {});
               continue;
@@ -811,6 +883,7 @@ export async function recordNavInteractions(page: Page, pageUrl: string, budgetM
           await page.mouse.move(restX, restY).catch(() => {});
           await page.keyboard.press('Escape').catch(() => {});
           await page.waitForTimeout(SETTLE_MS);
+          if (ops.length) await restoreActiveTrigger(i, ev);
 
           const finalized: RawOp[] = ops.length ? await page.evaluate(({ ops, i }: { ops: any[]; i: number }) => {
             const st = (window as any).__clonyfyIx;

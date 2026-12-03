@@ -167,6 +167,34 @@ function rectsOverlapHeavily(a, b) {
 }
 
 /**
+ * Inline text in normal flow (stripe.com section titles: `<h2 inline>Title.</h2><p inline>
+ * Grey continuation…</p>`) shares one bounding box with its siblings while its line
+ * fragments sit side by side — one sentence, not stacked alternatives.
+ */
+function flowsInline(el) {
+  const cs = window.getComputedStyle(el);
+  return cs.display.startsWith('inline') && cs.display !== 'inline-flex' && cs.display !== 'inline-grid'
+    && (cs.position === 'static' || cs.position === 'relative')
+    && (!cs.transform || cs.transform === 'none');
+}
+
+function elementsOverlapHeavily(a, b) {
+  if (!rectsOverlapHeavily(a.getBoundingClientRect(), b.getBoundingClientRect())) return false;
+  if (!flowsInline(a) && !flowsInline(b)) return true;
+  const fa = Array.from(a.getClientRects());
+  const fb = Array.from(b.getClientRects());
+  let inter = 0;
+  for (const r of fa) {
+    for (const q of fb) {
+      inter += Math.max(0, Math.min(r.right, q.right) - Math.max(r.left, q.left))
+        * Math.max(0, Math.min(r.bottom, q.bottom) - Math.max(r.top, q.top));
+    }
+  }
+  const area = (rs) => rs.reduce((n, r) => n + r.width * r.height, 0);
+  return inter / Math.max(1, Math.min(area(fa), area(fb))) >= 0.45;
+}
+
+/**
  * A text rotator stacks its phrases in one spot. Side-by-side groups that merely contain
  * an absolute element (a header's Shop / Search / Cart icon groups with a cart badge)
  * are layout, not alternatives — hiding all but one removed nuts.com's header icons.
@@ -261,7 +289,7 @@ function collapseStack(candidates, seen) {
   // flow (stripe.com's payment card: the "Jackson Hot Yoga" header above two stacked
   // screens) is not — counting it let it win, and both real screens were hidden.
   const rects = candidates.map((el) => el.getBoundingClientRect());
-  const layers = candidates.filter((_, i) => rects.some((r, j) => j !== i && rectsOverlapHeavily(rects[i], r)));
+  const layers = candidates.filter((el, i) => candidates.some((other, j) => j !== i && elementsOverlapHeavily(el, other)));
   if (layers.length < 2) return;
   // Layers moved by the recorded scroll animation (stacked cards, step panels) overlap by
   // design — they are not carousel slides; hiding them would break the animation.
@@ -333,7 +361,7 @@ function normalizeDuplicateTextOverlays(seen) {
     for (let i = 0; i < els.length; i++) {
       for (let j = i + 1; j < els.length; j++) {
         if (els[i].contains(els[j]) || els[j].contains(els[i])) continue;
-        if (!rectsOverlapHeavily(rects[i], rects[j])) continue;
+        if (!elementsOverlapHeavily(els[i], els[j])) continue;
         if (scores[i] >= scores[j]) hideIdx.add(j);
         else hideIdx.add(i);
       }
@@ -428,7 +456,7 @@ export function normalizeStackedTextRotatorsInDocument() {
         let overlapPairs = 0;
         for (let i = 0; i < nested.length; i++) {
           for (let j = i + 1; j < nested.length; j++) {
-            if (rectsOverlapHeavily(rects[i], rects[j])) overlapPairs++;
+            if (elementsOverlapHeavily(nested[i], nested[j])) overlapPairs++;
           }
         }
         if (overlapPairs < 1) return;
@@ -441,7 +469,7 @@ export function normalizeStackedTextRotatorsInDocument() {
     let overlapPairs = 0;
     for (let i = 0; i < children.length; i++) {
       for (let j = i + 1; j < children.length; j++) {
-        if (rectsOverlapHeavily(rects[i], rects[j])) overlapPairs++;
+        if (elementsOverlapHeavily(children[i], children[j])) overlapPairs++;
       }
     }
     if (overlapPairs < 1) return;
@@ -456,7 +484,7 @@ export function normalizeStackedTextRotatorsInDocument() {
     let heavy = 0;
     for (let i = 0; i < kids.length; i++) {
       for (let j = i + 1; j < kids.length; j++) {
-        if (rectsOverlapHeavily(rects[i], rects[j])) heavy++;
+        if (elementsOverlapHeavily(kids[i], kids[j])) heavy++;
       }
     }
     const maxPairs = (kids.length * (kids.length - 1)) / 2;
@@ -488,6 +516,29 @@ function browserCarouselFixRuntime() {
     var aa = Math.max(1, a.width * a.height);
     var bb = Math.max(1, b.width * b.height);
     return inter / Math.min(aa, bb) >= 0.45;
+  }
+  // Same as elementsOverlapHeavily: inline text flowing side by side is one sentence.
+  function flowsInline(el) {
+    var cs = getComputedStyle(el);
+    return cs.display.indexOf('inline') === 0 && cs.display !== 'inline-flex' && cs.display !== 'inline-grid'
+      && (cs.position === 'static' || cs.position === 'relative')
+      && (!cs.transform || cs.transform === 'none');
+  }
+  function elOverlap(a, b) {
+    if (!overlap(a.getBoundingClientRect(), b.getBoundingClientRect())) return false;
+    if (!flowsInline(a) && !flowsInline(b)) return true;
+    var fa = Array.prototype.slice.call(a.getClientRects());
+    var fb = Array.prototype.slice.call(b.getClientRects());
+    var inter = 0, sa = 0, sb = 0;
+    fa.forEach(function (r) {
+      sa += r.width * r.height;
+      fb.forEach(function (q) {
+        inter += Math.max(0, Math.min(r.right, q.right) - Math.max(r.left, q.left))
+          * Math.max(0, Math.min(r.bottom, q.bottom) - Math.max(r.top, q.top));
+      });
+    });
+    fb.forEach(function (q) { sb += q.width * q.height; });
+    return inter / Math.max(1, Math.min(sa, sb)) >= 0.45;
   }
   // Same as phraseRootsStack: only phrases stacked in one spot form a rotator.
   function stacks(roots) {
@@ -593,7 +644,7 @@ function browserCarouselFixRuntime() {
     // stacked screens is not — counting it hid both screens on stripe.com).
     var rects = candidates.map(function (el) { return el.getBoundingClientRect(); });
     var layers = candidates.filter(function (_, i) {
-      return rects.some(function (r, j) { return j !== i && overlap(rects[i], r); });
+      return rects.some(function (r, j) { return j !== i && elOverlap(candidates[i], candidates[j]); });
     });
     if (layers.length < 2) return;
     // Layers moved by the recorded scroll animation (stacked cards, step panels) overlap by
@@ -682,7 +733,7 @@ function browserCarouselFixRuntime() {
       for (var i = 0; i < els.length; i++) {
         for (var j = i + 1; j < els.length; j++) {
           if (els[i].contains(els[j]) || els[j].contains(els[i])) continue;
-          if (!overlap(rects[i], rects[j])) continue;
+          if (!elOverlap(els[i], els[j])) continue;
           if (scores[i] >= scores[j]) hideIdx[j] = 1;
           else hideIdx[i] = 1;
         }
@@ -756,7 +807,7 @@ function browserCarouselFixRuntime() {
           var pairs = 0;
           for (var i = 0; i < nested.length; i++) {
             for (var j = i + 1; j < nested.length; j++) {
-              if (overlap(rects[i], rects[j])) pairs++;
+              if (elOverlap(nested[i], nested[j])) pairs++;
             }
           }
           if (pairs >= 1) collapse(nested, seen);
@@ -767,7 +818,7 @@ function browserCarouselFixRuntime() {
       var pairs = 0;
       for (var i = 0; i < children.length; i++) {
         for (var j = i + 1; j < children.length; j++) {
-          if (overlap(rects[i], rects[j])) pairs++;
+          if (elOverlap(children[i], children[j])) pairs++;
         }
       }
       if (pairs >= 1) collapse(children, seen);
@@ -780,7 +831,7 @@ function browserCarouselFixRuntime() {
       var heavy = 0;
       for (var i = 0; i < kids.length; i++) {
         for (var j = i + 1; j < kids.length; j++) {
-          if (overlap(rects[i], rects[j])) heavy++;
+          if (elOverlap(kids[i], kids[j])) heavy++;
         }
       }
       var maxPairs = (kids.length * (kids.length - 1)) / 2;

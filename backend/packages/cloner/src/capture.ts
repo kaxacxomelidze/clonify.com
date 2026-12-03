@@ -680,6 +680,34 @@ async function settleStateLayers({ carouselSkip }: { carouselSkip: string }): Pr
     }
   }
 
+  // (2b) Crossfades: the site's script set `opacity: 0` on one child and `opacity: 1` on
+  // its sibling — a two-state control (stripe.com's story button: "Read the story" text
+  // vs the "+" icon). That's a state, not an entrance stuck at its start; the reveal
+  // passes forced both sides on ("+Re" on every row).
+  const inlineOpacity = (el: HTMLElement) => {
+    const v = el.style.getPropertyValue('opacity');
+    return v === '' ? null : parseFloat(v);
+  };
+  for (const parent of parents) {
+    if (skipped(parent)) continue;
+    const kids = Array.from(parent.children) as HTMLElement[];
+    if (kids.length < 2 || kids.length > 6) continue;
+    const ops = kids.map(inlineOpacity);
+    const onRects = kids.filter((_, i) => ops[i] !== null && ops[i]! >= 0.99).map((el) => el.getBoundingClientRect());
+    if (!onRects.length) continue;
+    // Both sides share one spot; side-by-side siblings (a staggered list mid-reveal) don't.
+    const overlapsOn = (r: DOMRect) => onRects.some((q) => (
+      Math.min(r.right, q.right) - Math.max(r.left, q.left) > 1 && Math.min(r.bottom, q.bottom) - Math.max(r.top, q.top) > 1
+    ));
+    const off = kids.filter((el, i) => ops[i] !== null && ops[i]! <= 0.01
+      && getComputedStyle(el).display !== 'none' && overlapsOn(el.getBoundingClientRect()));
+    if (!off.length) continue;
+    // Mark both sides (not hide): the reveal passes leave them alone, and a replayed
+    // click that swaps their inline opacities still drives the crossfade.
+    kids.forEach((el, i) => { if (ops[i] !== null) el.setAttribute('data-clonyfy-crossfade', ''); });
+    marked += off.length;
+  }
+
   // (3) Transient pieces inside visible animated graphics.
   document.querySelectorAll('body *').forEach((node) => {
     const el = node as HTMLElement;
@@ -717,7 +745,7 @@ export function bakeStaticMediaVisibility(html: string): string {
   out = stripRevealClasses(out);
 
   // `UI` = not inside an interface layer that stays hidden until opened.
-  const UI = ':not([data-clonyfy-ui-hidden]):not([data-clonyfy-ui-hidden] *):not([data-clonyfy-state-hidden]):not([data-clonyfy-state-hidden] *)';
+  const UI = ':not([data-clonyfy-ui-hidden]):not([data-clonyfy-ui-hidden] *):not([data-clonyfy-state-hidden]):not([data-clonyfy-state-hidden] *):not([data-clonyfy-crossfade]):not([data-clonyfy-crossfade] *)';
   const bakeCss = `<style id="clonyfy-static-media-bake">
 html,body,#__next,#root{opacity:1!important;visibility:visible!important}
 html.js,html.no-js,body.preload,body.loading,body.no-js{opacity:1!important;visibility:visible!important}
@@ -1921,6 +1949,16 @@ export async function capturePage(
 
     if (clickTargets.length > 0) {
       logger.debug(`  [INTERACT] Clicking ${clickTargets.length} interactive element(s) to surface API calls`);
+      // These clicks only surface API calls: the page must end in its own resting state.
+      // Clicking through a tab group / accordion leaves the *last* item selected
+      // (stripe.com's customer stories froze on Le Monde instead of Hertz) — mark the
+      // items open at rest and select them again afterwards.
+      const ACTIVE_ATTRS = ['aria-expanded', 'aria-selected', 'aria-pressed'];
+      await page.evaluate((attrs: string[]) => {
+        document.querySelectorAll('[aria-controls],[role="tab"]').forEach((el) => {
+          if (attrs.some((a) => el.getAttribute(a) === 'true')) el.setAttribute('data-clonyfy-rest-active', '');
+        });
+      }, ACTIVE_ATTRS).catch(() => {});
       for (const target of clickTargets) {
         try {
           const el = await page.locator(`${target.selector}`).nth(target.idx);
@@ -1929,6 +1967,18 @@ export async function capturePage(
           await page.waitForTimeout(300);
         } catch { /* click may fail on hidden/stale element */ }
       }
+      const restIdle = page.locator('[data-clonyfy-rest-active]');
+      const restCount = Math.min(await restIdle.count().catch(() => 0), 12);
+      for (let k = 0; k < restCount; k++) {
+        const el = restIdle.nth(k);
+        const lost = await el.evaluate((node, attrs: string[]) => !attrs.some((a) => node.getAttribute(a) === 'true'), ACTIVE_ATTRS).catch(() => false);
+        if (!lost) continue;
+        await el.click({ timeout: 2000, force: true, noWaitAfter: true }).catch(() => {});
+        await page.waitForTimeout(300);
+      }
+      await page.evaluate(() => {
+        document.querySelectorAll('[data-clonyfy-rest-active]').forEach((el) => el.removeAttribute('data-clonyfy-rest-active'));
+      }).catch(() => {});
       await page.waitForLoadState('networkidle', { timeout: IS_FAST ? 2_000 : 6_000 }).catch(() => {});
     }
     });
@@ -2515,6 +2565,7 @@ export async function capturePage(
       if (el.closest('[aria-hidden="true"]')) return true;
       if (el.closest('[data-clonyfy-ui-hidden]')) return true;
       if (el.closest('[data-clonyfy-state-hidden]')) return true;
+      if (el.closest('[data-clonyfy-crossfade]')) return true;
       if (isInteractionReveal(el)) return true;
       return false;
     };
