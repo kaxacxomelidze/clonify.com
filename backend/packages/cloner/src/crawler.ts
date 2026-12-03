@@ -336,7 +336,7 @@ function linkEnqueuePriority(url: string, fromNav = false, siteLocale: string | 
   let score = fromNav ? 200 : 10;
   try {
     const path = new URL(url).pathname || '/';
-    // The site's own locale tree (e.g. Stripe's /en-de/… for a visitor in Germany) is not
+    // The site's own locale tree (e.g. /en-de/… for a visitor in Germany) is not
     // a foreign-language copy: rank it like any other page.
     const ownLocale = !!siteLocale && (pathSegments(path)[0] || '').toLowerCase() === siteLocale;
     if (LOW_PRIORITY_PATH_RE.test(path)) score -= 120;
@@ -798,7 +798,7 @@ export async function crawl(
   };
 
   const startNorm = normalizePageUrl(opts.url);
-  // Geo-localized sites (Stripe from a German server) put their own menu under a locale
+  // Geo-localized sites (seen from a server abroad) put their own menu under a locale
   // prefix (/en-de/pricing). Once the start page shows that, crawl the prefix as the site.
   let siteLocale: string | null = startLocalePrefix(opts.url);
   let localeStartUrl = opts.url;

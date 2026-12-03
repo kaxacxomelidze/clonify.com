@@ -39,7 +39,7 @@ import {
 /** Hover / expand nav menus so product links (e.g. /payments) appear in the DOM. */
 async function revealNavDropdownLinks(page: Page): Promise<void> {
   try {
-    // Fast clones: fewer hovers, shorter timeouts — still enough for Stripe mega-menus.
+    // Fast clones: fewer hovers, shorter timeouts — still enough for large mega-menus.
     const maxTriggers = IS_FAST_CLONE ? 18 : 28;
     const hoverTimeout = IS_FAST_CLONE ? 900 : 1200;
     const pauseMs = IS_FAST_CLONE ? 70 : 100;
@@ -50,7 +50,7 @@ async function revealNavDropdownLinks(page: Page): Promise<void> {
     // `[aria-expanded="false"]` also matches a search form's submit button (nuts.com's
     // "Search" → /search): never click what navigates, and abort any navigation anyway.
     // A dialog left open covers the page and freezes its menus: they then record anchored
-    // to the button instead of the bar (stripe.com's menus opened as 91px strips).
+    // to the button instead of the bar (menus opened as 91px strips).
     const closeOpenDialogs = async () => {
       for (let n = 0; n < 3; n++) {
         const open = await page.evaluate(() => [...document.querySelectorAll('[role="dialog"],[role="alertdialog"],[aria-modal="true"],dialog[open]')]
@@ -185,7 +185,7 @@ const ABORT_PATTERNS = [
   // Cookie consent banners that make long-polling requests
   /consent\.cookiebot\.com\/uc\.js/,
   /cdn\.cookielaw\.org\/scripttemplates/,
-  // Payment widgets - Stripe makes persistent keep-alive requests
+  // Third-party payment widgets (embedded Stripe.js) make persistent keep-alive requests
   /js\.stripe\.com\/v3/,
   /m\.stripe\.network/,
   /r\.stripe\.com/,
@@ -358,7 +358,7 @@ function isSafeClickTarget(el: Element): boolean {
   };
   if (realLink(el.closest('a[href]'))) return false;
   if (Array.from(el.querySelectorAll('a[href]')).some(realLink)) return false;
-  // Opens a modal dialog over the page (stripe.com's bento cards): a dialog left open
+  // Opens a modal dialog over the page (e.g. bento cards): a dialog left open
   // covers the page and freezes its menus for the rest of the capture.
   if (el.closest('[aria-haspopup="dialog"]')) return false;
   const control = el.closest('button, input') as HTMLButtonElement | HTMLInputElement | null;
@@ -417,26 +417,6 @@ const SHOPIFY_DOM_ASSET_CAP = 1200;
 // downloaded. 4MB covers virtually all real stylesheets while bounding regex cost.
 const CSS_REF_SCAN_MAX_BYTES = 4 * 1024 * 1024;
 
-const MARKETING_HOST_SUFFIXES = [
-  'shopify.com',
-  'myshopify.com',
-  'stripe.com',
-  'vercel.com',
-  'linear.app',
-  'notion.so',
-  'notion.com',
-  'figma.com',
-  'framer.com',
-  'webflow.com',
-  'squarespace.com',
-  'airbnb.com',
-  'spotify.com',
-  'dropbox.com',
-  'slack.com',
-  'openai.com',
-  'anthropic.com',
-];
-
 function isShopifyLikeHost(hostname: string): boolean {
   const h = String(hostname || '').toLowerCase();
   return (
@@ -450,24 +430,18 @@ function isShopifyLikeHost(hostname: string): boolean {
   );
 }
 
-function isMarketingSiteHost(hostname: string): boolean {
-  const h = String(hostname || '').toLowerCase().replace(/^www\./, '');
-  if (isShopifyLikeHost(hostname)) return true;
-  return MARKETING_HOST_SUFFIXES.some((suffix) => h === suffix || h.endsWith(`.${suffix}`));
-}
-
-/** Deeper lazy/scroll/media harvest for brochure homepages and known marketing sites. */
+/** Deeper lazy/scroll/media harvest for homepages and top-level marketing routes. */
 function pageNeedsDeepMediaCapture(pageUrl: string): boolean {
   try {
     const u = new URL(pageUrl);
-    if (isMarketingSiteHost(u.hostname)) return true;
+    if (isShopifyLikeHost(u.hostname)) return true;
     const path = (u.pathname || '/').replace(/\/+$/, '') || '/';
     // Homepages and top-level marketing routes need deep harvest on hosted clones.
     if (path === '/') return true;
     if (path.split('/').filter(Boolean).length <= 1) return true;
     return false;
   } catch {
-    return /shopify|stripe|myshopify|vercel\.com/i.test(pageUrl);
+    return false;
   }
 }
 
@@ -681,7 +655,7 @@ async function settleStateLayers({ carouselSkip }: { carouselSkip: string }): Pr
   }
 
   // (2b) Crossfades: the site's script set `opacity: 0` on one child and `opacity: 1` on
-  // its sibling — a two-state control (stripe.com's story button: "Read the story" text
+  // its sibling — a two-state control (e.g. a story button: "Read the story" text
   // vs the "+" icon). That's a state, not an entrance stuck at its start; the reveal
   // passes forced both sides on ("+Re" on every row).
   const inlineOpacity = (el: HTMLElement) => {
@@ -758,11 +732,6 @@ html.js,html.no-js,body.preload,body.loading,body.no-js{opacity:1!important;visi
 [data-aos]:not([aria-hidden="true"]):not([data-clonyfy-stack-hidden]),[data-framer-appear-id]:not([aria-hidden="true"]):not([data-clonyfy-stack-hidden]){opacity:1!important;visibility:visible!important;transform:none!important}
 img${UI},picture${UI},video${UI},source${UI}{opacity:1!important;visibility:visible!important}
 img[hidden],picture[hidden],video[hidden]{display:revert!important}
-.hero-section__background,.hero-wave-animation,.hero-wave-animation__layout,.hero-wave-animation__contents{z-index:1!important;pointer-events:none!important}
-.hero-section__title--background,.hero-section__title--foreground,.hero-section__actions{position:relative!important;z-index:3!important}
-.hero-section__title--foreground{display:block!important;visibility:visible!important;opacity:1!important}
-.hero-logo-wall-section{position:relative!important;z-index:2!important}
-.hero-wave-animation img[data-clonyfy-canvas-capture]{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;max-width:none!important;object-fit:contain!important;object-position:70% center!important}
 </style>`;
 
   if (/<head[^>]*>/i.test(out)) {
@@ -1729,7 +1698,7 @@ export async function capturePage(
   )];
 
   if (domAssetUrls.length > 0) {
-    logger.debug(`  [DOM ASSETS] ${domAssetUrls.length} lazy/data asset refs found${deepMedia ? ' (shopify deep)' : ''}`);
+    logger.debug(`  [DOM ASSETS] ${domAssetUrls.length} lazy/data asset refs found${deepMedia ? ' (deep media pass)' : ''}`);
   }
 
   const domAssetUrlsToFetch = Number.isFinite(domAssetCap)
@@ -1951,7 +1920,7 @@ export async function capturePage(
       logger.debug(`  [INTERACT] Clicking ${clickTargets.length} interactive element(s) to surface API calls`);
       // These clicks only surface API calls: the page must end in its own resting state.
       // Clicking through a tab group / accordion leaves the *last* item selected
-      // (stripe.com's customer stories froze on Le Monde instead of Hertz) — mark the
+      // (an accordion froze on its last item instead of the first) — mark the
       // items open at rest and select them again afterwards.
       const ACTIVE_ATTRS = ['aria-expanded', 'aria-selected', 'aria-pressed'];
       await page.evaluate((attrs: string[]) => {

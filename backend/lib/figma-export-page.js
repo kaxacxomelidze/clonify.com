@@ -1475,7 +1475,7 @@ export default async function figmaExportPage(options = {}) {
   for (const L of textLayers) {
     const d = L.data;
     if (!d.blend || !d.color) continue;
-    // Duplicated headline layers (e.g. Stripe's foreground hard-light title over
+    // Duplicated headline layers (e.g. a foreground hard-light title over
     // the background title): glyphs overlap exactly, so the visible color is the
     // blend of both. Bake it into one opaque layer.
     const match = textLayers.find((o) => o !== L && !o.removed && !o.data.blend && o.data.text === d.text && near(o, L));

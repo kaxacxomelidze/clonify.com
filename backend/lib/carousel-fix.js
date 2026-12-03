@@ -36,34 +36,27 @@ export function normalizeCarouselsInDocument() {
 function isIntentionalBlendLayer(el) {
   if (!el || !el.getAttribute) return false;
   try {
-    const cls = String(el.className || '');
-    if (/title--foreground|title--background|hero-section__title/i.test(cls)) return true;
     const cs = window.getComputedStyle(el);
     if (cs.mixBlendMode && cs.mixBlendMode !== 'normal') return true;
-    // Stripe: background title + foreground blend title are intentional siblings.
-    const sib = el.nextElementSibling || el.previousElementSibling;
-    if (sib && /title--foreground|title--background/i.test(String(sib.className || ''))) return true;
+    // The base layer of a blend pair: a sibling paints over it with a blend mode.
+    for (const sib of [el.nextElementSibling, el.previousElementSibling]) {
+      if (!sib) continue;
+      const sm = window.getComputedStyle(sib).mixBlendMode;
+      if (sm && sm !== 'normal') return true;
+    }
   } catch (e) { /* ignore */ }
   return false;
 }
 
-/** Undo mistaken collapses of Stripe-style dual hero titles. */
+/** Undo mistaken collapses of blend-mode layer pairs (a title painted twice, one copy blended). */
 export function restoreHeroBlendLayersInDocument() {
-  document.querySelectorAll(
-    '.hero-section__title--foreground, .hero-section__title--background, [class*="title--foreground"], [class*="title--background"]',
-  ).forEach((el) => {
+  document.querySelectorAll('[data-clonyfy-stack-hidden]').forEach((el) => {
+    if (!isIntentionalBlendLayer(el)) return;
     el.removeAttribute('data-clonyfy-stack-hidden');
-    if (el.getAttribute('aria-hidden') === 'true' && /title--foreground/i.test(String(el.className || ''))) {
-      // Keep a11y aria-hidden, but force paint.
-    }
     el.style.removeProperty('display');
     el.style.removeProperty('visibility');
     el.style.removeProperty('opacity');
     el.style.removeProperty('pointer-events');
-    if (/title--foreground/i.test(String(el.className || ''))) {
-      el.style.setProperty('position', 'relative');
-      el.style.setProperty('z-index', '3');
-    }
   });
 }
 
@@ -167,7 +160,7 @@ function rectsOverlapHeavily(a, b) {
 }
 
 /**
- * Inline text in normal flow (stripe.com section titles: `<h2 inline>Title.</h2><p inline>
+ * Inline text in normal flow (section titles such as `<h2 inline>Title.</h2><p inline>
  * Grey continuation…</p>`) shares one bounding box with its siblings while its line
  * fragments sit side by side — one sentence, not stacked alternatives.
  */
@@ -286,7 +279,7 @@ function hideInactiveLayer(el, active, opts = {}) {
 
 function collapseStack(candidates, seen) {
   // Only the layers actually stacked on one another are alternatives. A sibling in normal
-  // flow (stripe.com's payment card: the "Jackson Hot Yoga" header above two stacked
+  // flow (a product-demo card: its header above two stacked
   // screens) is not — counting it let it win, and both real screens were hidden.
   const rects = candidates.map((el) => el.getBoundingClientRect());
   const layers = candidates.filter((el, i) => candidates.some((other, j) => j !== i && elementsOverlapHeavily(el, other)));
@@ -314,7 +307,7 @@ function collapseStack(candidates, seen) {
 }
 
 /**
- * Stripe/Framer-style headlines often keep a layout copy + an absolute animation copy
+ * Blend-mode headlines often keep a layout copy + an absolute animation copy
  * of the same phrase. After site JS is disabled (and visibility bake force-shows
  * faded layers), both paint and look like overlapping clutter.
  */
@@ -323,7 +316,7 @@ function normalizeDuplicateTextOverlays(seen) {
   document.querySelectorAll('h1,h2,h3,h4,h5,h6,p,span,a,li,div,label,figcaption,blockquote,strong,em,b').forEach((el) => {
     if (seen.has(el)) return;
     if (el.closest && el.closest('[data-clonyfy-ui],[data-clonyfy-stack-hidden],[data-clonyfy-st],[data-clonyfy-sr]')) return;
-    // Never collapse Stripe/Framer blend title pairs — both layers are required.
+    // Never collapse blend-mode title pairs — both layers are required.
     if (isIntentionalBlendLayer(el)) return;
     if (!looksLikeTextLayer(el)) return;
     const text = normText(el);
@@ -492,7 +485,7 @@ export function normalizeStackedTextRotatorsInDocument() {
     collapseStack(kids, seen);
   });
 
-  // Final pass: identical phrases occupying the same space (Stripe/Framer overlays).
+  // Final pass: identical phrases occupying the same space (duplicated overlay layers).
   normalizeDuplicateTextOverlays(seen);
 }
 
@@ -566,27 +559,26 @@ function browserCarouselFixRuntime() {
   }
   function isBlend(el) {
     if (!el) return false;
-    var cls = String(el.className || '');
-    if (/title--foreground|title--background|hero-section__title/i.test(cls)) return true;
     try {
       var cs = getComputedStyle(el);
       if (cs.mixBlendMode && cs.mixBlendMode !== 'normal') return true;
+      var sibs = [el.nextElementSibling, el.previousElementSibling];
+      for (var i = 0; i < sibs.length; i++) {
+        if (!sibs[i]) continue;
+        var sm = getComputedStyle(sibs[i]).mixBlendMode;
+        if (sm && sm !== 'normal') return true;
+      }
     } catch (e) {}
-    var sib = el.nextElementSibling || el.previousElementSibling;
-    if (sib && /title--foreground|title--background/i.test(String(sib.className || ''))) return true;
     return false;
   }
   function restoreHero() {
-    document.querySelectorAll('.hero-section__title--foreground,.hero-section__title--background,[class*="title--foreground"],[class*="title--background"]').forEach(function (el) {
+    document.querySelectorAll('[data-clonyfy-stack-hidden]').forEach(function (el) {
+      if (!isBlend(el)) return;
       el.removeAttribute('data-clonyfy-stack-hidden');
       el.style.removeProperty('display');
       el.style.removeProperty('visibility');
       el.style.removeProperty('opacity');
       el.style.removeProperty('pointer-events');
-      if (/title--foreground/i.test(String(el.className || ''))) {
-        el.style.setProperty('position', 'relative');
-        el.style.setProperty('z-index', '3');
-      }
     });
   }
   function normText(el) {
@@ -641,7 +633,7 @@ function browserCarouselFixRuntime() {
   }
   function collapse(candidates, seen) {
     // Only layers stacked on one another are alternatives (an in-flow header above two
-    // stacked screens is not — counting it hid both screens on stripe.com).
+    // stacked screens is not — counting it hid both screens of a demo card).
     var rects = candidates.map(function (el) { return el.getBoundingClientRect(); });
     var layers = candidates.filter(function (_, i) {
       return rects.some(function (r, j) { return j !== i && elOverlap(candidates[i], candidates[j]); });
@@ -886,7 +878,7 @@ function browserCarouselFixRuntime() {
   }
   /**
    * Clones captured before stacked layers had to overlap were cleaned too eagerly: a
-   * sibling in normal flow was hidden as an "inactive layer" (stripe.com's hero buttons,
+   * sibling in normal flow was hidden as an "inactive layer" (e.g. hero buttons,
    * "Get started" / "Sign up with Google"). A hidden alternative always overlaps the
    * shown one; one that overlaps no visible sibling was never an alternative — show it.
    */

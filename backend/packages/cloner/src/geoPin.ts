@@ -2,16 +2,16 @@
  * Keep the site version the user asked for, wherever the clone server runs.
  *
  * Geo-localized sites serve a server's *location* instead of the URL it requested:
- * `https://stripe.com/` from a server in Germany is the German-English site (`/en-de/…`
+ * `https://example.com/` from a server in Germany is the German-English site (`/en-de/…`
  * links, UK spelling, other graphics, other numbers), from Japan a redirect to `/jp`.
- * The user typed `stripe.com` and compares the clone with what *they* see — the default
+ * The user typed `example.com` and compares the clone with what *they* see — the default
  * (US) site — so every regional difference reads as a cloning mistake.
  *
  * When the start URL has no locale of its own and the site localizes it, we try the
  * country/locale cookies such sites honor for "show me the default site" and keep the
  * first set that makes the site serve the requested page without a locale. Verified per
  * site: nothing is sent unless it demonstrably works. URLs with a locale
- * (`stripe.com/en-gb`) are never touched — the user picked that version.
+ * (`example.com/en-gb`) are never touched — the user picked that version.
  */
 import { dominantLocalePrefix, isLocaleSegment, pathSegments, startLocalePrefix } from './localePaths.js';
 import { safeFetch } from './ssrfGuard.js';

@@ -1426,19 +1426,19 @@ function normalizeAllMotionStacksInDocument() {
     });
   }
   function restoreHeroBlendLayersInDocument() {
-    document.querySelectorAll(
-      '.hero-section__title--foreground, .hero-section__title--background, [class*="title--foreground"], [class*="title--background"]'
-    ).forEach((node) => {
+    const blended = (n) => {
+      if (!n) return false;
+      const m = window.getComputedStyle(n).mixBlendMode;
+      return !!m && m !== "normal";
+    };
+    document.querySelectorAll("[data-clonyfy-stack-hidden]").forEach((node) => {
       const el = node;
+      if (!blended(el) && !blended(el.nextElementSibling) && !blended(el.previousElementSibling)) return;
       el.removeAttribute("data-clonyfy-stack-hidden");
       el.style.removeProperty("display");
       el.style.removeProperty("visibility");
       el.style.removeProperty("opacity");
       el.style.removeProperty("pointer-events");
-      if (/title--foreground/i.test(String(el.className || ""))) {
-        el.style.setProperty("position", "relative");
-        el.style.setProperty("z-index", "3");
-      }
     });
   }
   normalizeCarouselsInDocument();
@@ -1451,7 +1451,6 @@ function domAssetUrlScore(url) {
   if (/\.(png|jpe?g|webp|avif|gif|svg)(\?|$)/i.test(url)) return 10;
   if (/\.(css|woff2?|ttf|otf|eot)(\?|$)/i.test(url)) return 9;
   if (/cdn\.shopify|shopifycdn|shopify\.com\/.*\/assets/i.test(url)) return 9;
-  if (/images\.stripe|stripe\.com\/.*\.(png|jpe?g|webp|avif|gif|svg)/i.test(url)) return 9;
   if (/\/files\/|\/assets\/|\/media\/|\/images\//i.test(url)) return 7;
   return 1;
 }
@@ -11217,7 +11216,7 @@ var ABORT_PATTERNS = [
   // Cookie consent banners that make long-polling requests
   /consent\.cookiebot\.com\/uc\.js/,
   /cdn\.cookielaw\.org\/scripttemplates/,
-  // Payment widgets - Stripe makes persistent keep-alive requests
+  // Third-party payment widgets (embedded Stripe.js) make persistent keep-alive requests
   /js\.stripe\.com\/v3/,
   /m\.stripe\.network/,
   /r\.stripe\.com/,
@@ -11424,44 +11423,20 @@ var MAX_CSS_BYTES = (IS_FAST ? 5 : 25) * 1024 * 1024;
 var SERVERLESS_DOM_ASSET_CAP = 800;
 var SHOPIFY_DOM_ASSET_CAP = 1200;
 var CSS_REF_SCAN_MAX_BYTES = 4 * 1024 * 1024;
-var MARKETING_HOST_SUFFIXES = [
-  "shopify.com",
-  "myshopify.com",
-  "stripe.com",
-  "vercel.com",
-  "linear.app",
-  "notion.so",
-  "notion.com",
-  "figma.com",
-  "framer.com",
-  "webflow.com",
-  "squarespace.com",
-  "airbnb.com",
-  "spotify.com",
-  "dropbox.com",
-  "slack.com",
-  "openai.com",
-  "anthropic.com"
-];
 function isShopifyLikeHost(hostname) {
   const h = String(hostname || "").toLowerCase();
   return h === "shopify.com" || h === "www.shopify.com" || h.endsWith(".shopify.com") || h.endsWith(".myshopify.com") || h === "cdn.shopify.com" || h.includes("shopifycdn") || h.endsWith(".shopifycloud.com");
 }
-function isMarketingSiteHost(hostname) {
-  const h = String(hostname || "").toLowerCase().replace(/^www\./, "");
-  if (isShopifyLikeHost(hostname)) return true;
-  return MARKETING_HOST_SUFFIXES.some((suffix) => h === suffix || h.endsWith(`.${suffix}`));
-}
 function pageNeedsDeepMediaCapture(pageUrl) {
   try {
     const u = new URL(pageUrl);
-    if (isMarketingSiteHost(u.hostname)) return true;
+    if (isShopifyLikeHost(u.hostname)) return true;
     const path = (u.pathname || "/").replace(/\/+$/, "") || "/";
     if (path === "/") return true;
     if (path.split("/").filter(Boolean).length <= 1) return true;
     return false;
   } catch {
-    return /shopify|stripe|myshopify|vercel\.com/i.test(pageUrl);
+    return false;
   }
 }
 function hashUrl(url) {
@@ -11674,11 +11649,6 @@ html.js,html.no-js,body.preload,body.loading,body.no-js{opacity:1!important;visi
 [data-aos]:not([aria-hidden="true"]):not([data-clonyfy-stack-hidden]),[data-framer-appear-id]:not([aria-hidden="true"]):not([data-clonyfy-stack-hidden]){opacity:1!important;visibility:visible!important;transform:none!important}
 img${UI},picture${UI},video${UI},source${UI}{opacity:1!important;visibility:visible!important}
 img[hidden],picture[hidden],video[hidden]{display:revert!important}
-.hero-section__background,.hero-wave-animation,.hero-wave-animation__layout,.hero-wave-animation__contents{z-index:1!important;pointer-events:none!important}
-.hero-section__title--background,.hero-section__title--foreground,.hero-section__actions{position:relative!important;z-index:3!important}
-.hero-section__title--foreground{display:block!important;visibility:visible!important;opacity:1!important}
-.hero-logo-wall-section{position:relative!important;z-index:2!important}
-.hero-wave-animation img[data-clonyfy-canvas-capture]{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;max-width:none!important;object-fit:contain!important;object-position:70% center!important}
 </style>`;
   if (/<head[^>]*>/i.test(out)) {
     out = out.replace(/<head[^>]*>/i, (m) => `${m}${bakeCss}`);
@@ -12464,7 +12434,7 @@ async function capturePage(context, pageUrl, assetsDir, hooks = {}) {
       })
     )];
     if (domAssetUrls.length > 0) {
-      logger.debug(`  [DOM ASSETS] ${domAssetUrls.length} lazy/data asset refs found${deepMedia ? " (shopify deep)" : ""}`);
+      logger.debug(`  [DOM ASSETS] ${domAssetUrls.length} lazy/data asset refs found${deepMedia ? " (deep media pass)" : ""}`);
     }
     const domAssetUrlsToFetch = Number.isFinite(domAssetCap) ? [...domAssetUrls].sort((a, b) => domAssetUrlScore(b) - domAssetUrlScore(a)).slice(0, domAssetCap) : domAssetUrls;
     for (const u of domAssetUrlsToFetch) {
@@ -17221,4 +17191,4 @@ export {
   finishClone,
   regenerateCloneProject
 };
-//# sourceMappingURL=chunk-EDE4FUEJ.js.map
+//# sourceMappingURL=chunk-2E65SO5I.js.map

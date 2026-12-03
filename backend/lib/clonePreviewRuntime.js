@@ -430,8 +430,22 @@ function navigationRuntime(CFG) {
         shown = false;
         if (host) host.style.display = 'none';
       }
+      // Cards and graphics wrapped in a link (animated feature tiles, demo visuals) are
+      // content, not navigation text: a "Not cloned" pill over them reads as an error on
+      // the animation itself. Only label text-sized links; clicking still explains.
+      function isCardLink(e) {
+        try {
+          var link = e.target && e.target.closest
+            && e.target.closest('a[href], area[href], [data-href], [data-url], [data-link], [role="link"][href]');
+          if (!link) return false;
+          var r = link.getBoundingClientRect();
+          if (r.width * r.height > 60000 || r.height > 160) return true;
+          return !!link.querySelector('img, picture, video, canvas, iframe');
+        } catch (err) { return false; }
+      }
       document.addEventListener('mouseover', function (e) {
         var link = linkFromEvent(e);
+        if (link && isCardLink(e)) { hide(); return; }
         var d = link ? classify(link.href) : null;
         var text = !d ? '' : d.kind === 'cloned' ? 'Cloned page'
           : d.kind === 'missing' ? 'Not cloned'
@@ -703,7 +717,7 @@ function interactionRuntime() {
      from a scrolled/transformed page) — re-anchor them under the current menu root. */
   /**
    * The element a recorded floating panel was anchored to. Navigation menus often anchor
-   * to the whole bar, not the hovered button (stripe.com: --anchor-width 1262px for a 91px
+   * to the whole bar, not the hovered button (e.g. --anchor-width 1262px for a 91px
    * "Developers" button). Re-anchoring to the button squeezed the menu into a narrow strip.
    */
   function recordedAnchor(el, trigger) {
@@ -1498,6 +1512,28 @@ function interactionRuntime() {
     return true;
   }
 
+  function isDecorativeControl(btn) {
+    try {
+      if (btn.closest('[aria-hidden="true"], [inert], [role="presentation"], [role="img"]')) return true;
+      if (btn.getAttribute('tabindex') === '-1') return true;
+      var now = Date.now();
+      for (var a = btn, depth = 0; a && a !== document.body && depth < 6; a = a.parentElement, depth++) {
+        // The graphic keeps changing on its own (JS-driven demo loop).
+        var seen = lastMutated ? lastMutated.get(a) : 0;
+        if (seen && now - seen < 3000) return true;
+        // CSS / Web Animations running on the graphic itself (not page-wide marquees).
+        if (depth > 0 && a.getAnimations) {
+          var anims = a.getAnimations();
+          for (var k = 0; k < anims.length; k++) {
+            var eff = anims[k].effect && anims[k].effect.getTiming ? anims[k].effect.getTiming() : null;
+            if (anims[k].playState === 'running' && eff && eff.iterations === Infinity) return true;
+          }
+        }
+      }
+    } catch (err) { /* ignore */ }
+    return false;
+  }
+
   /* ---- click dispatcher (bubble phase: recorded triggers run first) ---- */
   var BUTTON_SEL = 'button, [role="button"], input[type="button"], input[type="submit"], input[type="reset"], a[href="#"], a[href="#!"], a[href^="javascript:"], summary, [aria-haspopup], [data-state]';
   document.addEventListener('click', function (e) {
@@ -1658,6 +1694,11 @@ function interactionRuntime() {
       return;
     }
 
+    // Buttons drawn inside an animated graphic (a product demo's "Pay" button, a fake
+    // cursor target) or hidden from assistive tech are decoration: they do nothing on the
+    // live site either, so a "not cloned" toast would be a false error.
+    if (isDecorativeControl(btn)) { markHandled(e); return; }
+
     // Nothing above applied: tell the user instead of silently doing nothing.
     var scrollY = window.scrollY;
     clickWatch = { changed: false, since: Date.now() };
@@ -1697,8 +1738,6 @@ function animationRuntime() {
       + '@keyframes clonyfy-fade-left{from{opacity:0;transform:translate3d(-28px,0,0)}to{opacity:1;transform:none}}'
       + '@keyframes clonyfy-fade-right{from{opacity:0;transform:translate3d(28px,0,0)}to{opacity:1;transform:none}}'
       + '@keyframes clonyfy-zoom-in{from{opacity:0;transform:scale(.94)}to{opacity:1;transform:none}}'
-      + '@keyframes clonyfy-hero-wave-drift{0%{transform:translate3d(0,0,0) scale(1)}50%{transform:translate3d(-1.8%,1.2%,0) scale(1.025)}100%{transform:translate3d(0,0,0) scale(1)}}'
-      + '@keyframes clonyfy-logo-marquee-scroll{from{transform:translate3d(0,0,0)}to{transform:translate3d(-50%,0,0)}}'
       + '[data-clonyfy-anim].clonyfy-anim-run{animation-duration:.7s;animation-fill-mode:both;'
       + 'animation-timing-function:cubic-bezier(.22,.61,.36,1);will-change:opacity,transform}'
       + '[data-clonyfy-anim][data-clonyfy-anim="fade-up"].clonyfy-anim-run{animation-name:clonyfy-fade-up}'
@@ -1706,79 +1745,8 @@ function animationRuntime() {
       + '[data-clonyfy-anim][data-clonyfy-anim="fade-left"].clonyfy-anim-run{animation-name:clonyfy-fade-left}'
       + '[data-clonyfy-anim][data-clonyfy-anim="fade-right"].clonyfy-anim-run{animation-name:clonyfy-fade-right}'
       + '[data-clonyfy-anim][data-clonyfy-anim="zoom-in"].clonyfy-anim-run{animation-name:clonyfy-zoom-in}'
-      + '.marquee,.marquee-inner,[class*="marquee" i],[class*="ticker" i]{animation-play-state:running!important}'
-      // Hero layering + live-like title colors (Stripe dual-title + hard-light blend).
-      + '.hero-section-container,.hero-section__layout{isolation:auto!important}'
-      + '.hero-section__background,.hero-wave-animation{z-index:1!important;pointer-events:none!important}'
-      + '.hero-section__title--foreground,.hero-section__title--background,.hero-section__actions{position:relative!important;z-index:3!important}'
-      + '.hero-section__title--foreground{display:block!important;visibility:visible!important;opacity:1!important;'
-      + 'mix-blend-mode:hard-light!important;color:rgba(0,14,255,.5)!important}'
-      + '.hero-section__title--foreground .hero-section__title-main{color:#2d2564!important}'
-      + '.hero-section__title--foreground .hero-section__title-copy{color:rgba(0,14,255,.55)!important}'
-      + '.hero-section__title--background .hero-section__title-main{color:#061b31!important}'
-      + '.hero-section__title--background .hero-section__title-copy{color:#81b81a!important}'
-      + '.hero-logo-wall-section,.hero-logo-section,.logo-carousel{position:relative!important;z-index:2!important}'
-      + '.hero-wave-animation img[data-clonyfy-canvas-capture]{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;max-width:none!important;object-fit:contain!important;object-position:70% center!important;'
-      + 'animation:clonyfy-hero-wave-drift 14s ease-in-out infinite!important;transform-origin:70% 45%}'
-      + '.hero-wave-animation__static img{animation:clonyfy-hero-wave-drift 16s ease-in-out infinite!important}'
-      // Logo marquee (live Stripe uses JS translateX; clones often freeze as a static grid).
-      + '.clonyfy-logo-marquee-host,.logo-carousel__marquee-container{overflow:hidden!important;width:100%!important}'
-      + '.clonyfy-logo-marquee-track,.logo-carousel__marquee.clonyfy-logo-marquee-track{'
-      + 'display:flex!important;flex-wrap:nowrap!important;align-items:center!important;'
-      + 'width:max-content!important;max-width:none!important;grid-template-columns:none!important;'
-      + 'gap:0!important;margin:0!important;padding:0!important;list-style:none!important;'
-      + 'animation:clonyfy-logo-marquee-scroll 42s linear infinite!important;'
-      + 'will-change:transform}'
-      + '.clonyfy-logo-marquee-track>* , .logo-carousel__marquee.clonyfy-logo-marquee-track>*{'
-      + 'flex:0 0 172px!important;width:172px!important;min-width:172px!important;height:72px!important;'
-      + 'display:flex!important;align-items:center!important;justify-content:center!important;'
-      + 'padding:0 12px!important;box-sizing:border-box!important}'
-      + '.clonyfy-logo-marquee-track img,.clonyfy-logo-marquee-track svg,'
-      + '.logo-carousel__marquee.clonyfy-logo-marquee-track img,.logo-carousel__marquee.clonyfy-logo-marquee-track svg{'
-      + 'max-width:142px!important;max-height:34px!important;width:auto!important;height:auto!important}';
+      + '.marquee,.marquee-inner,[class*="marquee" i],[class*="ticker" i]{animation-play-state:running!important}';
     (document.head || document.documentElement).appendChild(style);
-  }
-
-  /** Turn frozen logo grids / marquees into a continuous left scroll. */
-  function installLogoMarquees() {
-    // US-style carousel frozen mid-JS transform
-    var liveTracks = document.querySelectorAll('.logo-carousel__marquee');
-    for (var i = 0; i < liveTracks.length; i++) {
-      var track = liveTracks[i];
-      if (track.getAttribute('data-clonyfy-marquee') === '1') continue;
-      track.setAttribute('data-clonyfy-marquee', '1');
-      track.classList.add('clonyfy-logo-marquee-track');
-      track.style.transform = 'none';
-      var host = track.closest('.logo-carousel__marquee-container, .logo-carousel, .hero-logo-section');
-      if (host) host.classList.add('clonyfy-logo-marquee-host');
-      // Ensure enough content for a seamless -50% loop
-      if (track.children.length > 0 && track.children.length < 24) {
-        var original = Array.prototype.slice.call(track.children);
-        for (var c = 0; c < original.length; c++) {
-          var clone = original[c].cloneNode(true);
-          clone.setAttribute('aria-hidden', 'true');
-          track.appendChild(clone);
-        }
-      }
-    }
-
-    // JP / static grid capture → single-row marquee
-    var grids = document.querySelectorAll('.hero-logo-wall-section__grid');
-    for (var g = 0; g < grids.length; g++) {
-      var grid = grids[g];
-      if (grid.getAttribute('data-clonyfy-marquee') === '1') continue;
-      var cells = Array.prototype.slice.call(grid.children);
-      if (cells.length < 4) continue;
-      grid.setAttribute('data-clonyfy-marquee', '1');
-      grid.classList.add('clonyfy-logo-marquee-track');
-      var section = grid.closest('.hero-logo-wall-section, .section-container') || grid.parentElement;
-      if (section) section.classList.add('clonyfy-logo-marquee-host');
-      for (var k = 0; k < cells.length; k++) {
-        var dup = cells[k].cloneNode(true);
-        dup.setAttribute('aria-hidden', 'true');
-        grid.appendChild(dup);
-      }
-    }
   }
 
   function reviveCssAnimations() {
@@ -2053,7 +2021,7 @@ function animationRuntime() {
     // screen. Reveals now latch once the element is a quarter of the way in.
     var ONCE_LATCH = 0.25;
     // A one-shot change that ENDS hidden is an element swapped out during capture by the
-    // site's own timer (Stripe's payment card: "Order summary" → "Thank you" screens stacked
+    // site's own timer (e.g. a checkout demo card: "Order summary" → "Thank you" screens stacked
     // on each other) — not a scroll effect. Show the end state at once, or both overlap.
     var HIDDEN_STYLE = /(?:^|;)\s*(?:opacity\s*:\s*0(?:\.0+)?\s*(?:;|$|!)|visibility\s*:\s*hidden|display\s*:\s*none)/i;
     function onceHides(track) {
@@ -2313,7 +2281,6 @@ function animationRuntime() {
   function run() {
     try {
       injectCss();
-      installLogoMarquees();
       reviveCssAnimations();
       observe();
       playCanvasFrames();
@@ -2326,7 +2293,6 @@ function animationRuntime() {
   else run();
   setTimeout(run, 500);
   setTimeout(reviveCssAnimations, 1600);
-  setTimeout(installLogoMarquees, 800);
 }
 
 /* ---------------------------------------------------------------- builders */
