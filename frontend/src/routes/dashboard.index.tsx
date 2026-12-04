@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { Download, Figma, Github, Globe, Pencil, Play, RotateCcw } from "lucide-react";
 import { CapturePipeline } from "@/components/dashboard/pipeline";
-import { CloneProgress } from "@/components/dashboard/clone-progress";
+import { CloneProgress, LiveNumber } from "@/components/dashboard/clone-progress";
 import { ExportFigmaDialog } from "@/components/dashboard/export-figma-dialog";
 import { GitHubPushDialog } from "@/components/dashboard/github-push-dialog";
 import { useDashboardWorkspace } from "@/components/dashboard/workspace";
@@ -33,13 +33,15 @@ export const Route = createFileRoute("/dashboard/")({
   component: ClonePage,
 });
 
-
 const HELPER_RESUME_KEY = "clonyfy_helper_resume";
 
 type Run = {
   id: string;
   domain: string;
+  /** Requested page budget (the job's target), not what was captured. */
   pages: number;
+  /** Pages the job has actually captured so far. */
+  captured?: number;
   depth: number;
   respectRobots: boolean;
   fullSite?: boolean;
@@ -212,7 +214,7 @@ function ClonePage() {
           if (!current || current.id !== jobId) return current;
           const next: Run = {
             ...current,
-            pages: pages || current.pages,
+            captured: Math.max(pages, current.captured || 0),
             assets: Number(job.assets) || current.assets || 0,
             routes: Number(job.apiRoutes) || current.routes || 0,
             status,
@@ -583,25 +585,41 @@ function ClonePage() {
             phase={phase === "error" ? "error" : phase === "done" ? "done" : "running"}
             status={run.status}
             logTail={logTail}
+            pages={run.captured || 0}
           />
           {(phase === "done" || phase === "running") && (
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-              {[
-                ["Pages captured", run.pages || 0],
-                ["Assets collected", run.assets || 0],
-                ["API routes", run.routes || 0],
+              {(
                 [
-                  "Capture mode",
-                  run.fullSite
-                    ? "Max (full site)"
-                    : run.respectRobots
-                      ? "Respect robots"
-                      : "Ignore robots",
-                ],
-              ].map(([label, value]) => (
+                  [
+                    "Pages captured",
+                    phase === "done" ? run.captured || run.pages || 0 : run.captured || 0,
+                    phase === "running" && !run.fullSite && run.pages ? `/ ${run.pages}` : "",
+                  ],
+                  ["Assets collected", run.assets || 0, ""],
+                  ["API routes", run.routes || 0, ""],
+                  [
+                    "Capture mode",
+                    run.fullSite
+                      ? "Max (full site)"
+                      : run.respectRobots
+                        ? "Respect robots"
+                        : "Ignore robots",
+                    "",
+                  ],
+                ] as const
+              ).map(([label, value, suffix]) => (
                 <div key={label} className="surface rounded-2xl p-4">
-                  <p className="text-xs text-muted-foreground">{label}</p>
-                  <p className="mt-2 text-lg tabular-nums">{value}</p>
+                  <p className="flex items-center gap-2 text-xs text-muted-foreground">
+                    {label}
+                    {phase === "running" && typeof value === "number" && (
+                      <span className="engine-live" aria-hidden="true" />
+                    )}
+                  </p>
+                  <p className="mt-2 text-lg tabular-nums">
+                    {typeof value === "number" ? <LiveNumber value={value} /> : value}
+                    {suffix && <span className="ml-1 text-sm text-muted-foreground">{suffix}</span>}
+                  </p>
                 </div>
               ))}
             </div>
