@@ -578,7 +578,9 @@
   height: 36px;
   border-radius: 999px;
   color: var(--muted-foreground);
-  transition: background 0.2s, color 0.2s;
+  transition:
+    background 0.2s,
+    color 0.2s;
 }
 .capture-view-switch__button:hover {
   color: var(--foreground);
@@ -596,7 +598,11 @@
     display: inline-flex;
   }
   .capture-details-dialog {
-    transition: width 0.25s ease, height 0.25s ease, max-width 0.25s ease, border-radius 0.25s ease;
+    transition:
+      width 0.25s ease,
+      height 0.25s ease,
+      max-width 0.25s ease,
+      border-radius 0.25s ease;
   }
   .capture-details-dialog[data-view="desktop"] {
     width: 100vw;
@@ -727,7 +733,10 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   cursor: pointer;
-  transition: background 0.15s, color 0.15s, border-color 0.15s;
+  transition:
+    background 0.15s,
+    color 0.15s,
+    border-color 0.15s;
 }
 .capture-pages__chip:hover {
   color: var(--foreground);
@@ -853,6 +862,309 @@
 .demo-scanning-browser svg {
   width: 100%;
   height: auto;
+}
+
+/* ── Live clone progress: every moving part follows the real job (stage / progress / counts).
+   Animations only run while a clone is running and collapse under prefers-reduced-motion. ── */
+.engine-live {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--foreground);
+  animation: clone-live 1.6s ease-in-out infinite;
+}
+.demo-scanning-browser .engine-zone,
+.demo-scanning-browser .engine-label {
+  transition: opacity 0.6s ease;
+}
+.demo-scanning-browser[data-running="true"] .engine-zone {
+  opacity: 0.5;
+}
+.demo-scanning-browser[data-running="true"] .engine-label {
+  opacity: 0.4;
+}
+.demo-scanning-browser[data-zone="0"] [data-zone="0"],
+.demo-scanning-browser[data-zone="1"] [data-zone="1"],
+.demo-scanning-browser[data-zone="2"] [data-zone="2"] {
+  opacity: 1;
+}
+.engine-label-bar {
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+  transform: scaleX(0.2);
+  transition:
+    opacity 0.5s ease,
+    transform 0.5s ease;
+}
+.demo-scanning-browser[data-zone="0"] .engine-label[data-zone="0"] .engine-label-bar,
+.demo-scanning-browser[data-zone="1"] .engine-label[data-zone="1"] .engine-label-bar,
+.demo-scanning-browser[data-zone="2"] .engine-label[data-zone="2"] .engine-label-bar {
+  opacity: 0.9;
+  transform: scaleX(1);
+  animation: clone-bar 1.8s ease-in-out infinite;
+}
+.engine-flow {
+  opacity: 0;
+  transition: opacity 0.5s ease;
+}
+.demo-scanning-browser[data-zone="0"] .engine-flow[data-link="0"],
+.demo-scanning-browser[data-zone="1"] .engine-flow[data-link="1"],
+.demo-scanning-browser[data-zone="2"] .engine-flow[data-link="1"] {
+  opacity: 0.85;
+  animation: clone-flow 0.9s linear infinite;
+}
+.engine-ping,
+.engine-ring,
+.engine-piece-a,
+.engine-piece-b,
+.engine-cursor,
+.engine-block {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.engine-ping {
+  opacity: 0;
+}
+.demo-scanning-browser[data-zone="0"] .engine-ping {
+  animation: clone-ping 2.4s ease-out infinite;
+}
+.demo-scanning-browser[data-running="true"] .engine-ring {
+  animation: clone-spin 14s linear infinite;
+}
+.demo-scanning-browser[data-zone="1"] .engine-ring {
+  stroke: var(--foreground);
+  animation-duration: 5s;
+}
+.demo-scanning-browser[data-running="true"] .engine-piece-a {
+  animation: clone-piece-a 2.6s ease-in-out infinite alternate;
+}
+.demo-scanning-browser[data-running="true"] .engine-piece-b {
+  animation: clone-piece-b 2.6s ease-in-out infinite alternate;
+}
+.demo-scanning-browser[data-running="true"] .engine-cursor {
+  animation: clone-cursor 7s ease-in-out infinite;
+}
+.engine-block {
+  transform-origin: left center;
+  transition:
+    opacity 0.7s ease,
+    transform 0.7s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.engine-block[data-built="false"] {
+  opacity: 0.14;
+  transform: scaleX(0.55);
+}
+.demo-scanning-browser[data-running="true"] .engine-block[data-built="false"] {
+  animation: clone-ghost 1.6s ease-in-out infinite;
+}
+
+/* Stage list + bar */
+.clone-step-ring {
+  position: absolute;
+  inset: -3px;
+  border-radius: 999px;
+  border: 1.5px solid transparent;
+  border-top-color: var(--foreground);
+  border-right-color: color-mix(in oklab, var(--foreground) 35%, transparent);
+  animation: clone-spin 0.9s linear infinite;
+}
+.clone-step-done {
+  animation: clone-pop 0.45s cubic-bezier(0.2, 0.9, 0.3, 1.4);
+}
+.clone-shimmer-text {
+  background: linear-gradient(
+      100deg,
+      var(--foreground) 35%,
+      var(--muted-foreground) 50%,
+      var(--foreground) 65%
+    )
+    0 0 / 250% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: clone-text 2.4s linear infinite;
+}
+.clone-bar-fill {
+  position: relative;
+  overflow: hidden;
+  transition: width 0.8s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.clone-bar-fill[data-running="true"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in oklab, var(--background) 55%, transparent),
+    transparent
+  );
+  transform: translateX(-100%);
+  animation: clone-sweep 1.6s ease-in-out infinite;
+}
+.clone-status {
+  animation: clone-status-in 0.45s ease both;
+}
+.clone-log-new {
+  color: var(--foreground);
+  animation: clone-status-in 0.4s ease both;
+}
+.clone-caret {
+  display: inline-block;
+  width: 6px;
+  height: 11px;
+  margin-left: 2px;
+  vertical-align: -1px;
+  background: var(--muted-foreground);
+  animation: clone-live 1s steps(2, start) infinite;
+}
+.clone-stat-bump {
+  animation: clone-bump 0.6s ease;
+}
+
+@keyframes clone-live {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.25;
+  }
+}
+@keyframes clone-bar {
+  0%,
+  100% {
+    transform: scaleX(0.55);
+  }
+  50% {
+    transform: scaleX(1);
+  }
+}
+@keyframes clone-flow {
+  to {
+    stroke-dashoffset: -20;
+  }
+}
+@keyframes clone-ping {
+  0% {
+    opacity: 0.45;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.32);
+  }
+}
+@keyframes clone-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes clone-piece-a {
+  0%,
+  30% {
+    transform: translate(-5px, 5px);
+  }
+  70%,
+  100% {
+    transform: translate(0, 0);
+  }
+}
+@keyframes clone-piece-b {
+  0%,
+  30% {
+    transform: translate(5px, -5px);
+  }
+  70%,
+  100% {
+    transform: translate(0, 0);
+  }
+}
+@keyframes clone-cursor {
+  0%,
+  100% {
+    transform: translate(0, 0);
+  }
+  20% {
+    transform: translate(-92px, -48px);
+  }
+  35% {
+    transform: translate(-92px, -48px) scale(0.85);
+  }
+  40% {
+    transform: translate(-92px, -48px);
+  }
+  60% {
+    transform: translate(-40px, -6px);
+  }
+  80% {
+    transform: translate(-104px, 10px);
+  }
+}
+@keyframes clone-ghost {
+  0%,
+  100% {
+    opacity: 0.1;
+  }
+  50% {
+    opacity: 0.24;
+  }
+}
+@keyframes clone-pop {
+  0% {
+    transform: scale(0.6);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+@keyframes clone-text {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -150% 0;
+  }
+}
+@keyframes clone-sweep {
+  to {
+    transform: translateX(100%);
+  }
+}
+@keyframes clone-status-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes clone-bump {
+  0% {
+    color: var(--muted-foreground);
+    transform: translateY(3px);
+  }
+  100% {
+    color: var(--foreground);
+    transform: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .demo-scanning-browser *,
+  .engine-live,
+  .clone-step-ring,
+  .clone-shimmer-text,
+  .clone-bar-fill::after,
+  .clone-caret {
+    animation: none !important;
+  }
+  .clone-shimmer-text {
+    color: var(--foreground);
+    background: none;
+  }
 }
 .demo-editor-grid {
   display: grid;
