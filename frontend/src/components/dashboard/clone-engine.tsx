@@ -61,6 +61,12 @@ function animateEngine(gsap: typeof Gsap, element: HTMLDivElement) {
 /** Skeleton blocks of the rebuilt page, each drawn in once real progress passes its mark. */
 const BLOCKS = { heading: 12, line1: 20, line2: 28, button: 40, cards: [52, 64, 76] } as const;
 
+/** "https://site.ge/about/" → "site.ge/about", cut to fit the mock address bar. */
+function addressLabel(url: string) {
+  const bare = url.replace(/^https?:\/\//, "").replace(/\/$/, "");
+  return bare.length > 30 ? `${bare.slice(0, 29)}…` : bare;
+}
+
 /**
  * Which part of the pipeline the real job is in: 0 discover (connect, crawl, assets),
  * 1 reconstruct (build), 2 workspace (save). -1 when idle/done (everything lit).
@@ -75,6 +81,7 @@ export function CloneEngine({
   running,
   stage = 0,
   progress = running ? 0 : 100,
+  currentUrl,
 }: {
   domain: string;
   running: boolean;
@@ -82,6 +89,8 @@ export function CloneEngine({
   stage?: number;
   /** Real job progress (0–100): the browser mockup draws its blocks from it. */
   progress?: number;
+  /** The page the cloner is capturing right now (from its log), shown in the address bar. */
+  currentUrl?: string | undefined;
 }) {
   const id = useId().replaceAll(":", "");
   const ref = useScene(animateEngine, running);
@@ -268,6 +277,19 @@ export function CloneEngine({
             />
           </g>
         </g>
+
+        {/* Address bar outside the dimmed zone: the real page being captured stays readable. */}
+        <rect x="474" y="115" width="128" height="12" rx="6" fill="var(--accent)" />
+        <text
+          key={currentUrl || domain}
+          className="engine-url"
+          x="482"
+          y="124"
+          fontSize="8"
+          fill={currentUrl ? "var(--foreground)" : "var(--muted-foreground)"}
+        >
+          {addressLabel(currentUrl || domain)}
+        </text>
 
         {[
           { x: 116, title: "01 · Discover", sub: "Pages + assets" },

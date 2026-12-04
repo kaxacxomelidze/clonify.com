@@ -100,6 +100,7 @@ export function CloneProgress({
   status,
   logTail,
   pages = 0,
+  currentUrl,
 }: {
   domain: string;
   progress: number;
@@ -109,6 +110,8 @@ export function CloneProgress({
   logTail?: string[] | undefined;
   /** Pages the job has captured so far (feeds the live status line). */
   pages?: number | undefined;
+  /** The page being captured right now (from the job log). */
+  currentUrl?: string | undefined;
 }) {
   const pct = Math.max(0, Math.min(100, Math.round(progress)));
   const stage = status === "saving" ? CLONE_STAGES.length - 1 : cloneStageIndex(pct);
@@ -122,7 +125,13 @@ export function CloneProgress({
   }, [logTail]);
   return (
     <div className="demo-process-grid">
-      <CloneEngine domain={domain} running={busy} stage={stage} progress={pct} />
+      <CloneEngine
+        domain={domain}
+        running={busy}
+        stage={stage}
+        progress={pct}
+        currentUrl={busy ? currentUrl : undefined}
+      />
       <div className="surface rounded-3xl p-5 md:p-6">
         <div className="mb-5 flex items-center justify-between gap-4">
           <h3 className={`text-sm ${busy ? "clone-shimmer-text" : ""}`}>

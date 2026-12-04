@@ -1023,6 +1023,68 @@
   animation: clone-bump 0.6s ease;
 }
 
+/* Live site map + real address bar (nodes come from the cloner's own log lines). */
+.engine-url {
+  animation: clone-status-in 0.45s ease both;
+}
+.site-map .map-edge {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  animation: map-draw 0.9s cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
+}
+.site-map .map-node > circle,
+.site-map .map-label {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.site-map .map-node > circle:not(.map-ping) {
+  animation: map-pop 0.5s 0.35s cubic-bezier(0.2, 0.9, 0.3, 1.4) both;
+  transition:
+    fill 0.5s ease,
+    fill-opacity 0.5s ease;
+}
+.site-map .map-label {
+  animation: clone-status-in 0.45s 0.4s ease both;
+}
+.site-map[data-running="true"] .map-ping {
+  animation: map-ping 1.6s ease-out infinite;
+}
+@keyframes map-draw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes map-pop {
+  from {
+    transform: scale(0);
+  }
+  to {
+    transform: scale(1);
+  }
+}
+@keyframes map-ping {
+  0% {
+    opacity: 0.6;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(2.4);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .site-map *,
+  .engine-url {
+    animation: none !important;
+  }
+  .site-map .map-edge {
+    stroke-dashoffset: 0;
+  }
+  .site-map .map-ping {
+    display: none;
+  }
+}
+
 @keyframes clone-live {
   0%,
   100% {
