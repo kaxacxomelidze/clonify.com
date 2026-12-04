@@ -1,4 +1,4 @@
-import type { CrawlNode } from "@/lib/crawl-log";
+import { currentCrawlNode, type CrawlNode } from "@/lib/crawl-log";
 
 const W = 640;
 const H = 260;
@@ -30,8 +30,7 @@ export function SiteMap({ nodes, running }: { nodes: CrawlNode[]; running: boole
   const stateOf = (n: CrawlNode) => (n.state === "visiting" && !running ? "captured" : n.state);
   const captured = nodes.filter((n) => stateOf(n) === "captured").length;
   const skipped = nodes.filter((n) => n.state === "skipped").length;
-  const active = running ? nodes.findIndex((n) => n.state === "visiting") : -1;
-  const activeNode = nodes[active];
+  const activeNode = running ? currentCrawlNode(nodes) : undefined;
   return (
     <div className="surface site-map rounded-3xl p-5 md:p-6" data-running={String(running)}>
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -108,7 +107,7 @@ export function SiteMap({ nodes, running }: { nodes: CrawlNode[]; running: boole
                 strokeWidth={state === "skipped" ? 1 : 2}
                 strokeDasharray={state === "skipped" ? "2 2" : undefined}
               />
-              {(root || state === "visiting") && (
+              {(root || n === activeNode) && (
                 <text
                   x={p.x}
                   y={p.y + (root ? 22 : 18)}
