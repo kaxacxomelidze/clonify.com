@@ -1,6 +1,16 @@
 import { useCallback, useEffect, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { Download, Figma, Github, Globe, Pencil, Play, RotateCcw } from "lucide-react";
+import {
+  Download,
+  Figma,
+  Github,
+  Globe,
+  Loader2,
+  Pencil,
+  Play,
+  RotateCcw,
+  Square,
+} from "lucide-react";
 import { CapturePipeline } from "@/components/dashboard/pipeline";
 import { CloneProgress, LiveNumber } from "@/components/dashboard/clone-progress";
 import { SiteMap } from "@/components/dashboard/site-map";
@@ -67,6 +77,8 @@ function cleanLogLine(line: string) {
 
 /** The cloner's own explanation from the job log (newest first), not the exit-code line. */
 function cloneFailureReason(logs: string[]) {
+  if (logs.some((l) => /Clone (stopped|cancelled) by user/i.test(l)))
+    return "Clone stopped before any page was captured.";
   const reversed = [...logs].reverse();
   const specific = reversed.find(
     (l) => FAILURE_LINE.test(l) && !GENERIC_FAILURE.test(cleanLogLine(l)),
@@ -98,6 +110,8 @@ function ClonePage() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [logTail, setLogTail] = useState<string[]>([]);
+  /** Stop clone: ask once inline, then stop on the server (captured pages are kept). */
+  const [stopState, setStopState] = useState<"" | "confirm" | "stopping">("");
   /** Pages the cloner has reported so far (parsed from the full job log). */
   const [crawl, setCrawl] = useState<CrawlNode[]>([]);
   const [githubOpen, setGithubOpen] = useState(false);
@@ -301,6 +315,25 @@ function ClonePage() {
     };
   }, [phase, run?.id, run?.domain, run?.pages, run?.fullSite, maxPages, addJob, refreshJobs]);
 
+  async function stopRunningClone() {
+    if (!run?.id) return;
+    setStopState("stopping");
+    try {
+      const { stopClone } = await import("@/lib/api");
+      await stopClone(run.id);
+      setNotice("Stopping the clone — saving the pages captured so far…");
+    } catch (err) {
+      setStopState("");
+      // Already finished between the click and the request: the poll shows the result.
+      if (err instanceof ApiError && err.status === 409) return;
+      setNotice(
+        err instanceof Error
+          ? `Could not stop the clone: ${err.message}`
+          : "Could not stop the clone.",
+      );
+    }
+  }
+
   const onHelperUploaded = useCallback(() => {
     setHelperOffer(null);
     setProgress(90); // the helper card covered 0–90%; the server's build finishes the rest
@@ -321,6 +354,7 @@ function ClonePage() {
     setNotice("");
     setLogTail([]);
     setCrawl([]);
+    setStopState("");
     try {
       const parsed = new URL(
         /^https?:\/\//i.test(source.trim()) ? source.trim() : `https://${source.trim()}`,
@@ -621,8 +655,40 @@ function ClonePage() {
               </p>
               <h2 className="mt-2 break-all font-display text-2xl">{run.domain}</h2>
             </div>
-            <div className="flex gap-2">
-              {busy ? (
+            <div className="flex flex-wrap items-center gap-2">
+              {busy && stopState === "confirm" && (
+                <>
+                  <span className="text-sm text-muted-foreground">
+                    Stop now and keep the pages captured so far?
+                  </span>
+                  <button
+                    className="dashboard-button bg-primary text-primary-foreground"
+                    onClick={() => void stopRunningClone()}
+                    autoFocus
+                  >
+                    <Square size={14} />
+                    Yes, stop
+                  </button>
+                  <button className="dashboard-button" onClick={() => setStopState("")}>
+                    Keep cloning
+                  </button>
+                </>
+              )}
+              {busy && stopState !== "confirm" && (
+                <button
+                  className="dashboard-button"
+                  onClick={() => setStopState("confirm")}
+                  disabled={stopState === "stopping"}
+                >
+                  {stopState === "stopping" ? (
+                    <Loader2 size={14} className="animate-spin" />
+                  ) : (
+                    <Square size={14} />
+                  )}
+                  {stopState === "stopping" ? "Stopping…" : "Stop clone"}
+                </button>
+              )}
+              {busy && stopState === "" ? (
                 <button
                   className="dashboard-button"
                   onClick={() => {
@@ -635,7 +701,7 @@ function ClonePage() {
                 >
                   Stop watching
                 </button>
-              ) : (
+              ) : busy ? null : (
                 <button className="dashboard-button" onClick={() => void start()}>
                   <RotateCcw size={16} />
                   Run again
