@@ -14873,11 +14873,21 @@ async function fetchStaticPage(url, origin, assetsDir, options = {}) {
     links
   };
 }
+function selectedPageSet(opts) {
+  if (!opts.pages?.length) return null;
+  const set = /* @__PURE__ */ new Set();
+  for (const raw of [opts.url, ...opts.pages]) {
+    const clean = normalizePageUrl(raw);
+    if (clean) set.add(clean);
+  }
+  return set.size ? set : null;
+}
 async function crawlStatic(opts, origin, assetsDir, visited, records, onPage, reason) {
   logger.warn(`  [FALLBACK] Using static HTML crawler (${reason})`);
   const staticQueue = [];
   const queryVariants = createQueryVariantLimiter();
   let localeStartUrl = opts.url;
+  const selected = selectedPageSet(opts);
   const enqueueStatic = (url, currentDepth) => {
     const clean = normalizePageUrl(url);
     if (!clean) return;
@@ -14886,7 +14896,9 @@ async function crawlStatic(opts, origin, assetsDir, visited, records, onPage, re
     } catch {
       return;
     }
-    if (shouldSkipPageUrl(clean, localeStartUrl, !!opts.fullSite)) return;
+    if (selected) {
+      if (!selected.has(clean)) return;
+    } else if (shouldSkipPageUrl(clean, localeStartUrl, !!opts.fullSite)) return;
     if (visitedPageVariants(clean).some((variant) => visited.has(variant))) return;
     if (visited.size >= opts.maxPages) return;
     if (!queryVariants.allow(clean)) return;
@@ -14894,15 +14906,19 @@ async function crawlStatic(opts, origin, assetsDir, visited, records, onPage, re
     staticQueue.push({ url: clean, depth: currentDepth });
   };
   enqueueStatic(opts.url, 0);
-  logger.info("  Checking sitemap...");
-  const remaining = Math.max(0, opts.maxPages - visited.size);
-  const sitemapUrls = prioritizeSitemapUrls(
-    await fetchSitemap(origin),
-    opts.url,
-    sitemapSeedCap(!!opts.fullSite, remaining),
-    !!opts.fullSite
-  );
-  for (const url of sitemapUrls.slice(0, remaining)) enqueueStatic(url, 1);
+  if (selected) {
+    for (const url of selected) enqueueStatic(url, 1);
+  } else {
+    logger.info("  Checking sitemap...");
+    const remaining = Math.max(0, opts.maxPages - visited.size);
+    const sitemapUrls = prioritizeSitemapUrls(
+      await fetchSitemap(origin),
+      opts.url,
+      sitemapSeedCap(!!opts.fullSite, remaining),
+      !!opts.fullSite
+    );
+    for (const url of sitemapUrls.slice(0, remaining)) enqueueStatic(url, 1);
+  }
   for (let index = 0; index < staticQueue.length && records.length < opts.maxPages; index++) {
     const item = staticQueue[index];
     logger.info(`  [${records.length + 1}/${opts.maxPages}] ${item.url}`);
@@ -14945,6 +14961,7 @@ async function crawl(opts, assetsDir, onPage, hooks = {}) {
   const records = [];
   const queryVariants = createQueryVariantLimiter();
   const crashRetried = /* @__PURE__ */ new Set();
+  const selected = selectedPageSet(opts);
   if (opts.fullSite) {
     logger.info(
       `  Full-site crawl: sitemap seed cap=${sitemapSeedCap(true, opts.maxPages)}, page timeout=${Math.round(FULL_SITE_PAGE_CAPTURE_TIMEOUT / 1e3)}s, static salvage=all failures`
@@ -15076,7 +15093,9 @@ async function crawl(opts, assetsDir, onPage, hooks = {}) {
     } catch {
       return;
     }
-    if (shouldSkipPageUrl(clean, localeStartUrl, !!opts.fullSite)) return;
+    if (selected) {
+      if (!selected.has(clean)) return;
+    } else if (shouldSkipPageUrl(clean, localeStartUrl, !!opts.fullSite)) return;
     if (visitedPageVariants(clean).some((variant) => visited.has(variant))) return;
     if (budgetUsed() >= opts.maxPages) {
       if (currentDepth <= opts.depth && !backlogSeen.has(clean) && backlog.length < 5e3) {
@@ -15266,8 +15285,13 @@ async function crawl(opts, assetsDir, onPage, hooks = {}) {
     queue.add(task, { priority });
   };
   enqueue(opts.url, 0);
-  logger.info("  Checking sitemap...");
-  const sitemapReady = fetchSitemap(origin).then((urls) => {
+  if (selected) {
+    logger.info(`  Selected pages: ${selected.size} (links and sitemap are not followed)`);
+    for (const url of selected) enqueue(url, 1, true);
+  } else {
+    logger.info("  Checking sitemap...");
+  }
+  const sitemapReady = (selected ? Promise.resolve([]) : fetchSitemap(origin)).then((urls) => {
     sitemapUrls = urls;
   }).catch(() => {
     sitemapUrls = [];
@@ -16851,6 +16875,55 @@ async function runHelperCapture(rawBundle, options, events = {}) {
   }
 }
 
+// src/discover.ts
+var HREF = /<a\b[^>]*?\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
+var NOT_MARKUP = /<script\b[\s\S]*?<\/script>|<style\b[\s\S]*?<\/style>|<!--[\s\S]*?-->|<template\b[\s\S]*?<\/template>/gi;
+var TEMPLATE_JUNK = /['"<>`]|%27|%22|%3C|\$\{|\{\{|\+\s*\w+\s*\+/i;
+var NOT_A_PAGE = /\/(?:log-?out|sign-?out|cdn-cgi)(?:\/|$|\.)/i;
+async function startPageLinks(url) {
+  const res = await safeFetch(url, {
+    headers: { "User-Agent": CLONYFY_USER_AGENT, Accept: "text/html,application/xhtml+xml" },
+    signal: AbortSignal.timeout(12e3)
+  });
+  const finalUrl = res.url || url;
+  const type = res.headers.get("content-type") || "";
+  if (!res.ok || !/html/i.test(type)) return { finalUrl, links: [] };
+  const html = (await res.text()).slice(0, 3e6).replace(NOT_MARKUP, " ");
+  const links = [];
+  for (const match of html.matchAll(HREF)) {
+    const href = match[1] ?? match[2] ?? match[3] ?? "";
+    if (TEMPLATE_JUNK.test(href)) continue;
+    const clean = normalizePageUrl(href, finalUrl);
+    if (clean) links.push(clean);
+  }
+  return { finalUrl, links };
+}
+async function discoverPages(startUrl, limit = 1e3) {
+  const linksPromise = startPageLinks(startUrl).catch(() => ({ finalUrl: startUrl, links: [] }));
+  const sitemapPromise = Promise.race([
+    fetchSitemap(new URL(startUrl).origin).catch(() => []),
+    new Promise((r) => setTimeout(() => r([]), 25e3))
+  ]);
+  const [{ finalUrl, links }, sitemap] = await Promise.all([linksPromise, sitemapPromise]);
+  const origin = new URL(finalUrl).origin;
+  const seen = /* @__PURE__ */ new Set();
+  const all = [];
+  const add = (raw, source) => {
+    if (TEMPLATE_JUNK.test(raw)) return;
+    const clean = normalizePageUrl(raw, finalUrl);
+    if (!clean) return;
+    const parsed = new URL(clean);
+    const key = parsed.pathname.replace(/\/+$/, "") || "/";
+    if (parsed.origin !== origin || seen.has(key) || NOT_A_PAGE.test(parsed.pathname)) return;
+    seen.add(key);
+    all.push({ url: clean, source });
+  };
+  add(finalUrl, "start");
+  for (const link of links) add(link, "link");
+  for (const url of prioritizeSitemapUrls(sitemap, finalUrl, 5e4, true)) add(url, "sitemap");
+  return { url: normalizePageUrl(finalUrl) || finalUrl, pages: all.slice(0, limit), total: all.length };
+}
+
 // src/runClone.ts
 var NEEDS_HELPER_MARKER = "[NEEDS_HELPER]";
 var IS_SERVERLESS2 = isServerlessRuntime();
@@ -17186,9 +17259,10 @@ export {
   sanitizeHelperBundle,
   findCredentialLeaks,
   runHelperCapture,
+  discoverPages,
   NEEDS_HELPER_MARKER,
   runClone,
   finishClone,
   regenerateCloneProject
 };
-//# sourceMappingURL=chunk-2E65SO5I.js.map
+//# sourceMappingURL=chunk-ZZQVAADP.js.map

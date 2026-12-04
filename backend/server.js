@@ -10,7 +10,7 @@ import { lookup as dnsLookup, Resolver as DnsResolver } from 'dns/promises';
 import { createRequire } from 'module';
 import { tmpdir, totalmem } from 'os';
 import 'dotenv/config';
-import { runClone, regenerateCloneProject, backfillPageMedia, runHelperCapture, isSiblingHost, probeAliasHost } from './packages/cloner/dist/runClone.js';
+import { runClone, regenerateCloneProject, backfillPageMedia, runHelperCapture, isSiblingHost, probeAliasHost, discoverPages } from './packages/cloner/dist/runClone.js';
 import {
   getUserById, getUserByEmail, getAllUsers, getUsersPage, getClonesByUserIds, insertUser, updateUser, deleteUser,
   getUserByVerifyToken, getUserByResetToken,
@@ -6270,6 +6270,32 @@ async function handleRequest(req, res) {
     return json(res, { ok: true, helperInstalled: true });
   }
 
+  // List a site's pages (start page links + sitemap) so the user can pick which to clone.
+  if (req.method === 'POST' && url.pathname === '/api/clone/discover') {
+    const discoverUser = await getSessionUser(req);
+    if (!discoverUser) return json(res, { error: 'Sign in to clone a website.' }, 401);
+    if (discoverUser.blocked) return await blockedUserResponse(res, discoverUser);
+    const key = `clone_discover:${discoverUser.id}`;
+    if (peekRateLimit(key, 30) > 0) return json(res, { error: 'Too many page lookups. Try again in a few minutes.' }, 429);
+    checkRateLimit(key, 30, 600000);
+    const parsed = await readJsonBody(req);
+    let target;
+    try { target = normalizeTargetUrl(parsed?.url); } catch (err) { return json(res, { error: err.message || 'Invalid URL' }, 400); }
+    try {
+      await assertPublicTarget(target);
+    } catch (err) {
+      if (err && err.message === 'That address is not allowed') {
+        return json(res, { error: 'That address is not allowed (private or internal hosts cannot be cloned).' }, 400);
+      }
+    }
+    try {
+      const result = await discoverPages(target.href, 1000);
+      return json(res, result);
+    } catch (err) {
+      return json(res, { error: `Could not list the pages of ${target.hostname}: ${err?.message || err}` }, 502);
+    }
+  }
+
   if (req.method === 'POST' && url.pathname === '/api/clone') {
     const cloneUser = await getSessionUser(req);
     if (!cloneUser) return json(res, { error: 'Sign in to clone a website.' }, 401);
@@ -6302,9 +6328,23 @@ async function handleRequest(req, res) {
       if (!await siteReachable(target.href).catch(() => true)) {
         return json(res, { error: `${target.hostname} isn't responding (connection failed). Check that the site is online, then try again.`, code: 'site_unreachable' }, 400);
       }
-      const targetUrl = target.href;
+      // Picked pages: clone exactly this list (pages of the same site), nothing else.
+      let pickedPages = null;
+      if (Array.isArray(parsed.pages) && parsed.pages.length) {
+        const list = [];
+        for (const raw of parsed.pages.slice(0, 5000)) {
+          let page;
+          try { page = normalizeTargetUrl(raw); } catch { continue; }
+          if (page.origin !== target.origin || list.includes(page.href)) continue;
+          list.push(page.href);
+        }
+        if (!list.length) return json(res, { error: `None of the selected pages are on ${target.hostname}.` }, 400);
+        pickedPages = list;
+      }
+      // The crawl starts at the URL, so it must be one of the picked pages.
+      const targetUrl = pickedPages && !pickedPages.includes(target.href) ? pickedPages[0] : target.href;
       const { ignoreRobots = false } = parsed;
-      const wantFullSite = !!(parsed.fullSite || parsed.selectAllPages);
+      const wantFullSite = !pickedPages && !!(parsed.fullSite || parsed.selectAllPages);
       let depth = String(parsed.depth ?? '3');
       let maxPages = String(parsed.maxPages ?? '20');
       let fullSite = false;
@@ -6335,7 +6375,14 @@ async function handleRequest(req, res) {
           return json(res, { error: `Hourly clone limit reached (${hourlyMax}/hour on your plan). You can start another clone in ${mins} minute${mins === 1 ? '' : 's'}.` }, 429);
         }
 
-        if (wantFullSite) {
+        if (pickedPages) {
+          const cap = limits.fullSiteAllowed ? limits.fullSiteMaxPages : limits.maxPages;
+          if (pickedPages.length > cap) {
+            return json(res, { error: `Your plan clones up to ${cap} pages at a time. Select fewer pages${limits.fullSiteAllowed ? '' : ' or upgrade'}.` }, 403);
+          }
+          maxPages = String(pickedPages.length);
+          depth = '1';
+        } else if (wantFullSite) {
           if (!limits.fullSiteAllowed) {
             return json(res, { error: 'Select all pages is available on the Pro plan. Upgrade to clone the full site.' }, 403);
           }
@@ -6393,10 +6440,13 @@ async function handleRequest(req, res) {
         pages: null, apiRoutes: null, assets: null,
         maxPages: parseInt(maxPages, 10), depth: parseInt(depth, 10) || 3, ignoreRobots: !!ignoreRobots,
         fullSite,
+        selectedPages: pickedPages ? pickedPages.length : 0,
         userId: cloneUser ? cloneUser.id : null,
         userName: cloneUser ? cloneUser.name : 'Anonymous',
       };
-      if (fullSite) {
+      if (pickedPages) {
+        job.logs.push(`[INFO] Cloning ${pickedPages.length} selected page(s) of ${target.hostname}.`);
+      } else if (fullSite) {
         job.logs.push(`[INFO] Full-site mode: cloning same-origin pages under ${target.hostname} (budget ${job.maxPages} pages, depth ${job.depth}).`);
         job.logs.push(`[INFO] Full-site wall-clock budget: ${Math.round(cloneDeadlineMs(true) / 60000)} min (override with CLONYFY_FULL_SITE_DEADLINE_MS).`);
         if (IS_SERVERLESS) {
@@ -6431,6 +6481,7 @@ async function handleRequest(req, res) {
       const args = ['clone', targetUrl, '--out', outDir, '--max-pages', String(maxPages), '--depth', String(depth), '--concurrency', String(CLONE_CONCURRENCY)];
       if (ignoreRobots) args.push('--ignore-robots');
       if (fullSite) args.push('--full-site');
+      if (pickedPages) for (const page of pickedPages) args.push('--page', page);
 
       const finalizeCloneJob = async (code, signal = null) => {
         let exitCode = code;
@@ -6662,6 +6713,7 @@ async function handleRequest(req, res) {
                 ignoreRobots: !!ignoreRobots,
                 verbose: false,
                 fullSite,
+                ...(pickedPages ? { pages: pickedPages } : {}),
               }, {
                 onLog: (line) => {
                   if (line) job.logs.push(line);

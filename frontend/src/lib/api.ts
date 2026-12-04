@@ -306,7 +306,9 @@ function getAnonId(): string {
   try {
     let id = localStorage.getItem(ANON_KEY);
     if (!id) {
-      id = globalThis.crypto?.randomUUID?.() || `a_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+      id =
+        globalThis.crypto?.randomUUID?.() ||
+        `a_${Date.now()}_${Math.random().toString(36).slice(2)}`;
       localStorage.setItem(ANON_KEY, id);
     }
     return id;
@@ -480,19 +482,29 @@ export async function fetchAdminList<T>(
       .filter(([, v]) => v !== "" && v !== undefined)
       .map(([k, v]) => [k, String(v)]),
   ).toString();
-  const data = await apiFetch<{ users?: T[]; items?: T[]; total: number; page: number; pageSize: number }>(
-    `/api/admin/${kind}${qs ? `?${qs}` : ""}`,
-    { auth: false, headers: { "X-Admin-Token": getAdminToken() } },
-  );
-  return { rows: (data.users || data.items || []) as T[], total: data.total, page: data.page, pageSize: data.pageSize };
+  const data = await apiFetch<{
+    users?: T[];
+    items?: T[];
+    total: number;
+    page: number;
+    pageSize: number;
+  }>(`/api/admin/${kind}${qs ? `?${qs}` : ""}`, {
+    auth: false,
+    headers: { "X-Admin-Token": getAdminToken() },
+  });
+  return {
+    rows: (data.users || data.items || []) as T[],
+    total: data.total,
+    page: data.page,
+    pageSize: data.pageSize,
+  };
 }
 
 /** Cloudflare Turnstile config for the auth forms; sitekey is "" when CAPTCHA is off. */
 export async function fetchCaptchaConfig() {
-  return apiFetch<{ provider: "turnstile" | null; sitekey: string }>(
-    "/api/auth/captcha-config",
-    { auth: false },
-  );
+  return apiFetch<{ provider: "turnstile" | null; sitekey: string }>("/api/auth/captcha-config", {
+    auth: false,
+  });
 }
 
 export async function loginRequest(
@@ -666,6 +678,8 @@ export async function startClone(input: {
   ignoreRobots?: boolean;
   /** Scale plan: crawl all discoverable same-origin pages (server applies full-site budget). */
   fullSite?: boolean;
+  /** Clone exactly these pages of the site (picked from discoverPages), nothing else. */
+  pages?: string[];
 }) {
   await ensureApiAwake({ attempts: 8, timeoutMs: 12_000 }).catch(() => {});
   return apiFetch<CloneJobResponse>("/api/clone", {
@@ -676,9 +690,22 @@ export async function startClone(input: {
       depth: input.depth,
       ignoreRobots: !!input.ignoreRobots,
       ...(input.fullSite ? { fullSite: true } : {}),
+      ...(input.pages?.length ? { pages: input.pages } : {}),
     },
     timeoutMs: 120_000,
     retries: 2,
+  });
+}
+
+export type DiscoveredPage = { url: string; source: "start" | "link" | "sitemap" };
+
+/** The site's pages (start page links first, then the sitemap) for the page picker. */
+export async function discoverPages(url: string) {
+  await ensureApiAwake({ attempts: 4, timeoutMs: 12_000 }).catch(() => {});
+  return apiFetch<{ url: string; pages: DiscoveredPage[]; total: number }>("/api/clone/discover", {
+    method: "POST",
+    body: { url },
+    timeoutMs: 60_000,
   });
 }
 

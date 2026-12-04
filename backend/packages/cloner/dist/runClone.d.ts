@@ -8,6 +8,11 @@ interface ClonerOptions {
     verbose?: boolean;
     /** Scale "Select all pages": same-origin crawl with high page/depth budget. */
     fullSite?: boolean;
+    /**
+     * Clone exactly these same-origin pages (the user's picked list): no link following,
+     * no sitemap seeding. `url` must be one of them.
+     */
+    pages?: string[];
 }
 interface ArtifactWrittenEvent {
     relPath: string;
@@ -92,6 +97,24 @@ declare function isSiblingHost(host: string, origin: string): boolean;
  * it answers with a redirect to the same path on `origin`. Only public hosts are asked.
  */
 declare function probeAliasHost(sampleUrl: string, origin: string, timeoutMs?: number): Promise<boolean>;
+
+type DiscoveredPage = {
+    url: string;
+    /** Where it was found: the start page itself, a link on it, or the sitemap. */
+    source: 'start' | 'link' | 'sitemap';
+};
+type DiscoverResult = {
+    /** The start URL after redirects (its origin is the site that will be cloned). */
+    url: string;
+    pages: DiscoveredPage[];
+    /** Pages found before the cap was applied. */
+    total: number;
+};
+/**
+ * Lists the pages a site offers, without opening a browser, so the user can pick which ones
+ * to clone: the start page, the links on it, then the sitemap. Same-origin only.
+ */
+declare function discoverPages(startUrl: string, limit?: number): Promise<DiscoverResult>;
 
 /**
  * Clonyfy Helper bundles: what the browser extension captured in the user's own tab.
@@ -187,4 +210,4 @@ declare function finishClone(opts: ClonerOptions, records: PageRecord[], ctx: Fi
 /** Rebuild the Next.js project from persisted manifest + captured HTML (for exports after blob storage). */
 declare function regenerateCloneProject(outDir: string): Promise<void>;
 
-export { type CloneRunEvents, type CloneRunResult, type FinishContext, type HelperBundle, type HelperCaptureOptions, type MotionBackfillResult, NEEDS_HELPER_MARKER, backfillPageMedia, backfillScrollTimeline, findCredentialLeaks, finishClone, isSiblingHost, probeAliasHost, regenerateCloneProject, runClone, runHelperCapture, sanitizeHelperBundle };
+export { type CloneRunEvents, type CloneRunResult, type DiscoverResult, type DiscoveredPage, type FinishContext, type HelperBundle, type HelperCaptureOptions, type MotionBackfillResult, NEEDS_HELPER_MARKER, backfillPageMedia, backfillScrollTimeline, discoverPages, findCredentialLeaks, finishClone, isSiblingHost, probeAliasHost, regenerateCloneProject, runClone, runHelperCapture, sanitizeHelperBundle };

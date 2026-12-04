@@ -425,4 +425,5 @@ export async function regenerateCloneProject(outDir: string): Promise<void> {
 export { backfillScrollTimeline, backfillPageMedia, type MotionBackfillResult } from "./motionBackfill.js";
 export { runHelperCapture, type HelperCaptureOptions } from "./helperCapture.js";
 export { isSiblingHost, probeAliasHost } from "./siteAliases.js";
+export { discoverPages, type DiscoveredPage, type DiscoverResult } from "./discover.js";
 export { sanitizeHelperBundle, findCredentialLeaks, type HelperBundle } from "./helperSanitize.js";

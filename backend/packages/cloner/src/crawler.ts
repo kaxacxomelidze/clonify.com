@@ -224,7 +224,7 @@ export function prioritizeSitemapUrls(
     .map(([url]) => url);
 }
 
-async function fetchSitemap(origin: string): Promise<string[]> {
+export async function fetchSitemap(origin: string): Promise<string[]> {
   const candidates = new Set([
     `${origin}/sitemap.xml`,
     `${origin}/sitemap_index.xml`,
@@ -651,6 +651,17 @@ async function fetchStaticPage(
   };
 }
 
+/** The user's picked pages (normalized, start URL included), or null for a normal crawl. */
+export function selectedPageSet(opts: Pick<ClonerOptions, 'url' | 'pages'>): Set<string> | null {
+  if (!opts.pages?.length) return null;
+  const set = new Set<string>();
+  for (const raw of [opts.url, ...opts.pages]) {
+    const clean = normalizePageUrl(raw);
+    if (clean) set.add(clean);
+  }
+  return set.size ? set : null;
+}
+
 async function crawlStatic(
   opts: ClonerOptions,
   origin: string,
@@ -666,11 +677,14 @@ async function crawlStatic(
   const queryVariants = createQueryVariantLimiter();
   // Locale tree the site serves its own pages under (see dominantLocalePrefix).
   let localeStartUrl = opts.url;
+  const selected = selectedPageSet(opts);
   const enqueueStatic = (url: string, currentDepth: number) => {
     const clean = normalizePageUrl(url);
     if (!clean) return;
     try { if (new URL(clean).origin !== origin) return; } catch { return; }
-    if (shouldSkipPageUrl(clean, localeStartUrl, !!opts.fullSite)) return;
+    if (selected) {
+      if (!selected.has(clean)) return;
+    } else if (shouldSkipPageUrl(clean, localeStartUrl, !!opts.fullSite)) return;
     if (visitedPageVariants(clean).some((variant) => visited.has(variant))) return;
     if (visited.size >= opts.maxPages) return;
     if (!queryVariants.allow(clean)) return;
@@ -679,15 +693,19 @@ async function crawlStatic(
   };
 
   enqueueStatic(opts.url, 0);
-  logger.info('  Checking sitemap...');
-  const remaining = Math.max(0, opts.maxPages - visited.size);
-  const sitemapUrls = prioritizeSitemapUrls(
-    await fetchSitemap(origin),
-    opts.url,
-    sitemapSeedCap(!!opts.fullSite, remaining),
-    !!opts.fullSite,
-  );
-  for (const url of sitemapUrls.slice(0, remaining)) enqueueStatic(url, 1);
+  if (selected) {
+    for (const url of selected) enqueueStatic(url, 1);
+  } else {
+    logger.info('  Checking sitemap...');
+    const remaining = Math.max(0, opts.maxPages - visited.size);
+    const sitemapUrls = prioritizeSitemapUrls(
+      await fetchSitemap(origin),
+      opts.url,
+      sitemapSeedCap(!!opts.fullSite, remaining),
+      !!opts.fullSite,
+    );
+    for (const url of sitemapUrls.slice(0, remaining)) enqueueStatic(url, 1);
+  }
 
   for (let index = 0; index < staticQueue.length && records.length < opts.maxPages; index++) {
     const item = staticQueue[index];
@@ -745,6 +763,8 @@ export async function crawl(
   const records: PageRecord[] = [];
   const queryVariants = createQueryVariantLimiter();
   const crashRetried = new Set<string>();
+  // Picked pages: capture exactly these, never follow links or the sitemap.
+  const selected = selectedPageSet(opts);
 
   if (opts.fullSite) {
     logger.info(
@@ -896,7 +916,9 @@ export async function crawl(
     const clean = normalizePageUrl(url);
     if (!clean) return;
     try { if (new URL(clean).origin !== origin) return; } catch { return; }
-    if (shouldSkipPageUrl(clean, localeStartUrl, !!opts.fullSite)) return;
+    if (selected) {
+      if (!selected.has(clean)) return;
+    } else if (shouldSkipPageUrl(clean, localeStartUrl, !!opts.fullSite)) return;
     if (visitedPageVariants(clean).some((variant) => visited.has(variant))) return;
     if (budgetUsed() >= opts.maxPages) {
       if (currentDepth <= opts.depth && !backlogSeen.has(clean) && backlog.length < 5000) {
@@ -1113,9 +1135,13 @@ export async function crawl(
   };
 
   enqueue(opts.url, 0);
-
-  logger.info('  Checking sitemap...');
-  const sitemapReady = fetchSitemap(origin).then((urls) => {
+  if (selected) {
+    logger.info(`  Selected pages: ${selected.size} (links and sitemap are not followed)`);
+    for (const url of selected) enqueue(url, 1, true);
+  } else {
+    logger.info('  Checking sitemap...');
+  }
+  const sitemapReady = (selected ? Promise.resolve([] as string[]) : fetchSitemap(origin)).then((urls) => {
     sitemapUrls = urls;
   }).catch(() => {
     sitemapUrls = [];
