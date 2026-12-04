@@ -3,6 +3,8 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { Download, Figma, Github, Globe, Pencil, Play, RotateCcw } from "lucide-react";
 import { CapturePipeline } from "@/components/dashboard/pipeline";
 import { CloneProgress, LiveNumber } from "@/components/dashboard/clone-progress";
+import { SiteMap } from "@/components/dashboard/site-map";
+import { parseCrawl, type CrawlNode } from "@/lib/crawl-log";
 import { ExportFigmaDialog } from "@/components/dashboard/export-figma-dialog";
 import { GitHubPushDialog } from "@/components/dashboard/github-push-dialog";
 import { useDashboardWorkspace } from "@/components/dashboard/workspace";
@@ -91,6 +93,8 @@ function ClonePage() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [logTail, setLogTail] = useState<string[]>([]);
+  /** Pages the cloner has reported so far (parsed from the full job log). */
+  const [crawl, setCrawl] = useState<CrawlNode[]>([]);
   const [githubOpen, setGithubOpen] = useState(false);
   const [figmaOpen, setFigmaOpen] = useState(false);
   const [exportBusy, setExportBusy] = useState("");
@@ -196,6 +200,7 @@ function ClonePage() {
           allLogs.push(...job.logs);
           logsFrom += job.logs.length;
           setLogTail(allLogs.slice(-8));
+          setCrawl(parseCrawl(allLogs));
         }
         const pages = Number(job.pages) || 0;
         const status = String(job.status || "");
@@ -300,6 +305,7 @@ function ClonePage() {
     setError("");
     setNotice("");
     setLogTail([]);
+    setCrawl([]);
     try {
       const parsed = new URL(
         /^https?:\/\//i.test(source.trim()) ? source.trim() : `https://${source.trim()}`,
@@ -586,7 +592,11 @@ function ClonePage() {
             status={run.status}
             logTail={logTail}
             pages={run.captured || 0}
+            currentUrl={crawl.find((n) => n.state === "visiting")?.url}
           />
+          {crawl.length > 0 && (phase === "running" || phase === "done") && (
+            <SiteMap nodes={crawl} running={phase === "running"} />
+          )}
           {(phase === "done" || phase === "running") && (
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
               {(
