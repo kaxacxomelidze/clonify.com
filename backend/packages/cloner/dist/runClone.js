@@ -2,6 +2,7 @@ import {
   NEEDS_HELPER_MARKER,
   backfillPageMedia,
   backfillScrollTimeline,
+  discoverPages,
   findCredentialLeaks,
   finishClone,
   isSiblingHost,
@@ -10,11 +11,12 @@ import {
   runClone,
   runHelperCapture,
   sanitizeHelperBundle
-} from "./chunk-2E65SO5I.js";
+} from "./chunk-ZZQVAADP.js";
 export {
   NEEDS_HELPER_MARKER,
   backfillPageMedia,
   backfillScrollTimeline,
+  discoverPages,
   findCredentialLeaks,
   finishClone,
   isSiblingHost,

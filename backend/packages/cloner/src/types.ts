@@ -8,6 +8,11 @@ export interface ClonerOptions {
   verbose?: boolean;
   /** Scale "Select all pages": same-origin crawl with high page/depth budget. */
   fullSite?: boolean;
+  /**
+   * Clone exactly these same-origin pages (the user's picked list): no link following,
+   * no sitemap seeding. `url` must be one of them.
+   */
+  pages?: string[];
 }
 
 export interface ArtifactWrittenEvent {

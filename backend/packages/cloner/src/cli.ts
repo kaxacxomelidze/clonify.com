@@ -19,6 +19,11 @@ program
   .option('-c, --concurrency <n>', 'Concurrent browser contexts', '1')
   .option('--full-site', 'Clone all discoverable same-origin pages (high page/depth budget)', false)
   .option('--ignore-robots', 'Skip robots.txt check', false)
+  .option(
+    '--page <url>',
+    'Clone exactly this page (repeatable): no link following or sitemap seeding',
+    (value: string, previous: string[] = []) => [...previous, value],
+  )
   .option('-v, --verbose', 'Print DEBUG lines to console (all detail goes to log file regardless)', false)
   .action(async (url: string, options: {
     out: string;
@@ -28,9 +33,13 @@ program
     fullSite: boolean;
     ignoreRobots: boolean;
     verbose: boolean;
+    page?: string[];
   }) => {
-    const fullSite = !!options.fullSite;
-    const maxPages = fullSite
+    const pages = options.page?.length ? options.page : undefined;
+    const fullSite = !pages && !!options.fullSite;
+    const maxPages = pages
+      ? new Set([url, ...pages]).size
+      : fullSite
       ? Math.max(parseInt(options.maxPages, 10) || 50, parseInt(process.env.CLONYFY_FULL_SITE_MAX_PAGES || '10000', 10) || 10000)
       : parseInt(options.maxPages, 10);
     const depth = fullSite
@@ -45,6 +54,7 @@ program
       ignoreRobots: options.ignoreRobots,
       verbose: options.verbose,
       fullSite,
+      ...(pages ? { pages } : {}),
     });
     // The clone is written. A request the site never answers (a huge sitemap, a stalled
     // salvage fetch) must not keep this process alive — the server would see a "stalled"

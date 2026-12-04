@@ -4,6 +4,7 @@ import { Download, Figma, Github, Globe, Pencil, Play, RotateCcw } from "lucide-
 import { CapturePipeline } from "@/components/dashboard/pipeline";
 import { CloneProgress, LiveNumber } from "@/components/dashboard/clone-progress";
 import { SiteMap } from "@/components/dashboard/site-map";
+import { PagePicker, type PickerState } from "@/components/dashboard/page-picker";
 import { currentCrawlNode, parseCrawl, type CrawlNode } from "@/lib/crawl-log";
 import { ExportFigmaDialog } from "@/components/dashboard/export-figma-dialog";
 import { GitHubPushDialog } from "@/components/dashboard/github-push-dialog";
@@ -82,7 +83,11 @@ function ClonePage() {
   const [maxPages, setMaxPages] = useState(8);
   const [depth, setDepth] = useState(2);
   const [respectRobots, setRespectRobots] = useState(true);
-  const [maxMode, setMaxMode] = useState(false);
+  /** Auto: crawl up to N pages · Pick: exactly the ticked pages · Max: the whole site. */
+  const [mode, setMode] = useState<"auto" | "pick" | "max">("auto");
+  const maxMode = mode === "max";
+  const [picker, setPicker] = useState<PickerState | null>(null);
+  const [picked, setPicked] = useState<string[]>([]);
   const [phase, setPhase] = useState<"idle" | "running" | "protected" | "done" | "error">("idle");
   /** Protected site: the offer to capture it with the Clonyfy Helper (from the job status). */
   const [helperOffer, setHelperOffer] = useState<NonNullable<CloneJobResponse["helper"]> | null>(
@@ -104,6 +109,10 @@ function ClonePage() {
   const fullSiteAllowed =
     user?.planLimits?.fullSiteAllowed === true || usage?.limits?.fullSiteAllowed === true;
   const useMax = fullSiteAllowed && maxMode;
+  const planMaxPages = user?.planLimits?.maxPages ?? usage?.limits?.maxPages ?? 60;
+  const pickLimit = fullSiteAllowed
+    ? (user?.planLimits?.fullSiteMaxPages ?? usage?.limits?.fullSiteMaxPages ?? planMaxPages)
+    : planMaxPages;
 
   // Hard paywall: a free user who has used their monthly clones (and has no add-on credits left)
   // must pick a plan to keep going. The X opens the exit-intent downsell instead of closing.
@@ -180,7 +189,7 @@ function ClonePage() {
   }, [phase, run]);
 
   useEffect(() => {
-    if (!fullSiteAllowed && maxMode) setMaxMode(false);
+    if (!fullSiteAllowed && maxMode) setMode("auto");
   }, [fullSiteAllowed, maxMode]);
 
   useEffect(() => {
@@ -300,8 +309,14 @@ function ClonePage() {
     setPhase("running");
   }, []);
 
-  async function start(source = url) {
+  async function start(source = url, sample = false) {
     if (busy) return;
+    // Picked pages (not for the sample buttons, which clone a demo site the usual way).
+    const pages = mode === "pick" && !sample ? picked : null;
+    if (mode === "pick" && !sample && (!picker || picked.length === 0)) {
+      setError("Find the site's pages and tick at least one to clone.");
+      return;
+    }
     setError("");
     setNotice("");
     setLogTail([]);
@@ -318,8 +333,9 @@ function ClonePage() {
         !/^[a-z0-9.-]+$/i.test(parsed.hostname)
       )
         throw new Error("url");
+      const autoMode = !useMax && !pages;
       if (
-        !useMax &&
+        autoMode &&
         (!Number.isInteger(maxPages) ||
           maxPages < 1 ||
           maxPages > 60 ||
@@ -330,21 +346,31 @@ function ClonePage() {
         setError("Choose 1–60 pages and a crawl depth of 1–5.");
         return;
       }
-      setUrl(parsed.href);
+      if (!pages) setUrl(parsed.href);
       setHelperOffer(null);
       const { startClone } = await import("@/lib/api");
-      const job = await startClone({
-        url: parsed.href,
-        maxPages: useMax ? 1 : maxPages,
-        depth: useMax ? 1 : depth,
-        ignoreRobots: !respectRobots,
-        fullSite: useMax,
-      });
+      const job = await startClone(
+        pages && picker
+          ? {
+              url: pages.includes(picker.siteUrl) ? picker.siteUrl : (pages[0] ?? picker.siteUrl),
+              maxPages: pages.length,
+              depth: 1,
+              ignoreRobots: !respectRobots,
+              pages,
+            }
+          : {
+              url: parsed.href,
+              maxPages: useMax ? 1 : maxPages,
+              depth: useMax ? 1 : depth,
+              ignoreRobots: !respectRobots,
+              fullSite: useMax,
+            },
+      );
       setRun({
         id: job.id,
         domain: job.hostname || parsed.host,
         // For Max, show captured count (starts at 0). Otherwise keep page budget for progress %.
-        pages: useMax ? 0 : job.maxPages || maxPages,
+        pages: useMax ? 0 : pages ? pages.length : job.maxPages || maxPages,
         depth: job.depth || depth,
         respectRobots,
         fullSite: !!(job.fullSite || useMax),
@@ -427,7 +453,14 @@ function ClonePage() {
             <input
               id="clone-url"
               value={url}
-              onChange={(event) => setUrl(event.target.value)}
+              onChange={(event) => {
+                setUrl(event.target.value);
+                // A different site: its page list no longer applies.
+                if (picker) {
+                  setPicker(null);
+                  setPicked([]);
+                }
+              }}
               disabled={busy}
               placeholder="https://example.com"
               autoComplete="url"
@@ -441,7 +474,11 @@ function ClonePage() {
             className="dashboard-button bg-primary text-primary-foreground disabled:opacity-50"
           >
             <Play size={16} />
-            {busy ? "Cloning…" : "Start clone"}
+            {busy
+              ? "Cloning…"
+              : mode === "pick" && picked.length
+                ? `Clone ${picked.length} page${picked.length === 1 ? "" : "s"}`
+                : "Start clone"}
           </button>
         </div>
         <p id="clone-hint" className="mt-3 text-xs leading-relaxed text-muted-foreground">
@@ -453,36 +490,61 @@ function ClonePage() {
           className="mt-6 flex flex-wrap items-center gap-6 disabled:opacity-60"
         >
           <legend className="sr-only">Capture settings</legend>
-          <label
-            className={`flex items-center gap-3 text-sm text-muted-foreground ${useMax ? "opacity-50" : ""}`}
+          <div
+            role="radiogroup"
+            aria-label="Which pages to clone"
+            className="flex rounded-xl border border-border p-1"
           >
-            Max pages
-            <input
-              aria-label="Max pages"
-              type="number"
-              min={1}
-              max={60}
-              value={maxPages}
-              disabled={useMax}
-              onChange={(event) => setMaxPages(Number(event.target.value))}
-              className="w-20 rounded-xl border border-border bg-transparent p-3 text-foreground disabled:cursor-not-allowed"
-            />
-          </label>
-          <label
-            className={`flex items-center gap-3 text-sm text-muted-foreground ${useMax ? "opacity-50" : ""}`}
-          >
-            Depth
-            <input
-              aria-label="Depth"
-              type="number"
-              min={1}
-              max={5}
-              value={depth}
-              disabled={useMax}
-              onChange={(event) => setDepth(Number(event.target.value))}
-              className="w-20 rounded-xl border border-border bg-transparent p-3 text-foreground disabled:cursor-not-allowed"
-            />
-          </label>
+            {(
+              [
+                ["auto", "Auto", "Crawl from the URL up to the page limit"],
+                ["pick", "Choose pages", "Pick exactly which pages to clone"],
+                ...(fullSiteAllowed
+                  ? [["max", "Max", "Every discoverable page of the site (Pro)"] as const]
+                  : []),
+              ] as const
+            ).map(([value, label, hint]) => (
+              <button
+                key={value}
+                type="button"
+                role="radio"
+                aria-checked={mode === value}
+                title={hint}
+                onClick={() => setMode(value)}
+                className={`min-h-9 rounded-lg px-3 text-sm transition-colors ${mode === value ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"}`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {mode === "auto" && (
+            <label className="flex items-center gap-3 text-sm text-muted-foreground">
+              Max pages
+              <input
+                aria-label="Max pages"
+                type="number"
+                min={1}
+                max={60}
+                value={maxPages}
+                onChange={(event) => setMaxPages(Number(event.target.value))}
+                className="w-20 rounded-xl border border-border bg-transparent p-3 text-foreground disabled:cursor-not-allowed"
+              />
+            </label>
+          )}
+          {mode === "auto" && (
+            <label className="flex items-center gap-3 text-sm text-muted-foreground">
+              Depth
+              <input
+                aria-label="Depth"
+                type="number"
+                min={1}
+                max={5}
+                value={depth}
+                onChange={(event) => setDepth(Number(event.target.value))}
+                className="w-20 rounded-xl border border-border bg-transparent p-3 text-foreground disabled:cursor-not-allowed"
+              />
+            </label>
+          )}
           <label className="flex min-h-11 items-center gap-3 text-sm">
             <input
               type="checkbox"
@@ -492,22 +554,18 @@ function ClonePage() {
             />
             Respect robots.txt
           </label>
-          {fullSiteAllowed && (
-            <label
-              className="flex min-h-11 items-center gap-3 text-sm"
-              title="Clone every discoverable same-origin page at maximum depth (Pro)"
-            >
-              <input
-                type="checkbox"
-                checked={maxMode}
-                onChange={(event) => setMaxMode(event.target.checked)}
-                className="h-4 w-4 accent-white"
-                {...(useMax ? { "aria-describedby": "clone-max-hint" } : {})}
-              />
-              Max
-            </label>
-          )}
         </fieldset>
+        {mode === "pick" && (
+          <PagePicker
+            url={url}
+            limit={pickLimit}
+            selected={picked}
+            onSelected={setPicked}
+            state={picker}
+            onState={setPicker}
+            disabled={busy}
+          />
+        )}
         {useMax && (
           <p id="clone-max-hint" className="mt-3 text-xs leading-relaxed text-muted-foreground">
             Max mode clones all discoverable same-origin pages (including locales from the sitemap).
@@ -527,7 +585,7 @@ function ClonePage() {
                 type="button"
                 key={domain}
                 className="dashboard-button text-xs"
-                onClick={() => void start(`https://${domain}`)}
+                onClick={() => void start(`https://${domain}`, true)}
               >
                 {domain} ↗
               </button>

@@ -2,7 +2,7 @@
 import {
   logger,
   runClone
-} from "./chunk-2E65SO5I.js";
+} from "./chunk-ZZQVAADP.js";
 
 // src/cli.ts
 import { program } from "commander";
@@ -338,9 +338,14 @@ CLONYFY dev server running at http://localhost:${port}`);
 
 // src/cli.ts
 program.name("cloner").description("CLONYFY: captures JS-heavy sites and generates a Next.js full-stack clone").version("0.1.0");
-program.command("clone <url>").description("Clone a website").option("-o, --out <dir>", "Output directory", "./output/site").option("-m, --max-pages <n>", "Max pages to crawl", "50").option("-d, --depth <n>", "Max link depth", "3").option("-c, --concurrency <n>", "Concurrent browser contexts", "1").option("--full-site", "Clone all discoverable same-origin pages (high page/depth budget)", false).option("--ignore-robots", "Skip robots.txt check", false).option("-v, --verbose", "Print DEBUG lines to console (all detail goes to log file regardless)", false).action(async (url, options) => {
-  const fullSite = !!options.fullSite;
-  const maxPages = fullSite ? Math.max(parseInt(options.maxPages, 10) || 50, parseInt(process.env.CLONYFY_FULL_SITE_MAX_PAGES || "10000", 10) || 1e4) : parseInt(options.maxPages, 10);
+program.command("clone <url>").description("Clone a website").option("-o, --out <dir>", "Output directory", "./output/site").option("-m, --max-pages <n>", "Max pages to crawl", "50").option("-d, --depth <n>", "Max link depth", "3").option("-c, --concurrency <n>", "Concurrent browser contexts", "1").option("--full-site", "Clone all discoverable same-origin pages (high page/depth budget)", false).option("--ignore-robots", "Skip robots.txt check", false).option(
+  "--page <url>",
+  "Clone exactly this page (repeatable): no link following or sitemap seeding",
+  (value, previous = []) => [...previous, value]
+).option("-v, --verbose", "Print DEBUG lines to console (all detail goes to log file regardless)", false).action(async (url, options) => {
+  const pages = options.page?.length ? options.page : void 0;
+  const fullSite = !pages && !!options.fullSite;
+  const maxPages = pages ? (/* @__PURE__ */ new Set([url, ...pages])).size : fullSite ? Math.max(parseInt(options.maxPages, 10) || 50, parseInt(process.env.CLONYFY_FULL_SITE_MAX_PAGES || "10000", 10) || 1e4) : parseInt(options.maxPages, 10);
   const depth = fullSite ? Math.max(parseInt(options.depth, 10) || 3, parseInt(process.env.CLONYFY_FULL_SITE_DEPTH || "256", 10) || 256) : parseInt(options.depth, 10);
   await runClone({
     url,
@@ -350,7 +355,8 @@ program.command("clone <url>").description("Clone a website").option("-o, --out 
     concurrency: parseInt(options.concurrency, 10),
     ignoreRobots: options.ignoreRobots,
     verbose: options.verbose,
-    fullSite
+    fullSite,
+    ...pages ? { pages } : {}
   });
   await new Promise((r) => setTimeout(r, 500));
   process.exit(0);
