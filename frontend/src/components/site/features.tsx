@@ -66,11 +66,6 @@ export function Features() {
               className="editorial-heading muted-type"
             />
           </div>
-          <p className="section-sidecopy">
-            {tr(
-              "The distance between a great reference and your next great project just got smaller.",
-            )}
-          </p>
         </div>
         <div className="feature-composition">
           {FEATURES.map((f, i) => (

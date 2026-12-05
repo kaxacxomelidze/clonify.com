@@ -39,8 +39,7 @@ function AffiliatesLanding() {
       <Link to="/" className="mb-12 inline-block" aria-label="Clonyfy home">
         <Brand />
       </Link>
-      <p className="eyebrow">Affiliate program</p>
-      <h1 className="mt-3 font-display text-4xl tracking-tight md:text-5xl">Earn with Clonyfy</h1>
+      <h1 className="font-display text-4xl tracking-tight md:text-5xl">Earn with Clonyfy</h1>
       <p className="mt-4 max-w-2xl text-base leading-relaxed text-muted-foreground">
         Recommend Clonyfy to designers, developers and agencies. Earn {commissionLabel(commission)}{" "}
         on the paid plans they buy. Whop tracks every referral and pays you directly.

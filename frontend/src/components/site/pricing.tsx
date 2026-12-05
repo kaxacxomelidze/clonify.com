@@ -11,7 +11,7 @@ const CARD_COPY: Record<PlanKey, { note: string; blurb: string; action: string }
   starter: {
     note: "≈ 1 coffee per week",
     blurb: "For testing on real projects before committing.",
-    action: "Get started",
+    action: "Start now",
   },
   growth: { note: "", blurb: "For growing teams shipping faster every week.", action: "Start now" },
   unlimited: {

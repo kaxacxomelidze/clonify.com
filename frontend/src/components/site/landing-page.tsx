@@ -26,11 +26,11 @@ export function LandingPage() {
       <main>
         <Hero />
         <Orbit />
+        <Freedom />
         <Stats />
         <Problem />
         <HowItWorks />
         <Features />
-        <Freedom />
         <Gain />
         <Shippers />
         <SocialProof />

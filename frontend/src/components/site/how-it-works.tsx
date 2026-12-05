@@ -103,9 +103,6 @@ export function HowItWorks() {
                 <ArrowGlyph />
               </button>
             ))}
-            <p className="process-hint">
-              {tr("FOUR STEPS. INFINITE POSSIBILITIES.")} <span>↗</span>
-            </p>
           </div>
           <div ref={panel} id="process-preview" className="process-preview">
             <div className="preview-topbar">
