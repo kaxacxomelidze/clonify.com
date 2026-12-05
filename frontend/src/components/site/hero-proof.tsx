@@ -1,5 +1,4 @@
 import { useSiteLanguage } from "@/hooks/use-site-language";
-import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 
 const PORTRAITS = [
   { src: "/portraits/creator-01.jpg", position: "50% 50%", origin: "50% 0%", scale: 1.65 },
@@ -12,44 +11,22 @@ export function HeroProof() {
   return (
     <div className="hero-proof" data-hero-reveal>
       <div className="proof-stack">
-        {PORTRAITS.map((portrait, index) => (
-          <Dialog key={portrait.src}>
-            <DialogTrigger asChild>
-              <button
-                type="button"
-                className="proof-avatar"
-                aria-label={`${tr("View portrait")} ${index + 1}`}
-              >
-                <img
-                  src={portrait.src}
-                  alt=""
-                  width={44}
-                  height={44}
-                  decoding="async"
-                  style={{
-                    objectPosition: portrait.position,
-                    transformOrigin: portrait.origin,
-                    transform: `scale(${portrait.scale})`,
-                  }}
-                />
-              </button>
-            </DialogTrigger>
-            <DialogContent
-              className="proof-portrait-dialog"
-              closeLabel={tr("Close portrait")}
-              aria-describedby={undefined}
-              data-lenis-prevent
-            >
-              <DialogTitle className="sr-only">
-                {tr("Portrait")} {index + 1}
-              </DialogTitle>
-              <img
-                src={portrait.src}
-                alt={`${tr("Portrait")} ${index + 1}`}
-                className="proof-portrait-image"
-              />
-            </DialogContent>
-          </Dialog>
+        {/* Decorative only: the portraits are not clickable and open nothing. */}
+        {PORTRAITS.map((portrait) => (
+          <span key={portrait.src} className="proof-avatar" aria-hidden="true">
+            <img
+              src={portrait.src}
+              alt=""
+              width={44}
+              height={44}
+              decoding="async"
+              style={{
+                objectPosition: portrait.position,
+                transformOrigin: portrait.origin,
+                transform: `scale(${portrait.scale})`,
+              }}
+            />
+          </span>
         ))}
       </div>
       <p>
