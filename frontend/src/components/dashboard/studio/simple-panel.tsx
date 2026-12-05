@@ -28,6 +28,7 @@ import {
 import type { ThemeModel } from "@/lib/api";
 import { FONT_LIBRARY, type SelectionInfo } from "@/lib/editor-dom";
 import { SiteStylePanel } from "@/components/dashboard/theme-models-panel";
+import type { Scope } from "@/lib/studio/engine";
 import { ColorField, FIELD } from "./controls";
 
 export type SimpleActions = {
@@ -50,6 +51,18 @@ export type SimpleActions = {
 
 type Tab = "edit" | "theme";
 
+const SCOPE_LABEL: Record<Scope, string> = {
+  base: "all screens",
+  tablet: "tablet",
+  mobile: "mobile",
+};
+/** Where a style change lands: each screen size cascades to the smaller ones. */
+const SCOPE_NOTE: Record<Scope, string> = {
+  base: "Style changes: all screens (text shrinks to fit phones)",
+  tablet: "Style changes: tablet and mobile only",
+  mobile: "Style changes: mobile only",
+};
+
 const SECTION = "space-y-2.5 border-b border-hairline px-4 py-4 last:border-b-0";
 const LABEL = "text-[11px] font-medium uppercase tracking-wider text-muted-foreground";
 const BTN =
@@ -65,6 +78,7 @@ export function SimplePanel({
   themePending,
   themeError,
   disabled,
+  scope,
   actions: a,
 }: {
   sel: SelectionInfo | null;
@@ -76,6 +90,8 @@ export function SimplePanel({
   themePending: string | null | undefined;
   themeError: string;
   disabled: boolean;
+  /** Screen size being edited: style changes apply to it and to smaller screens. */
+  scope: Scope;
   actions: SimpleActions;
 }) {
   const [tab, setTab] = useState<Tab>("edit");
@@ -112,7 +128,14 @@ export function SimplePanel({
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto" data-lenis-prevent>
         {tab === "edit" ? (
-          <EditTab sel={sel} selKey={selKey} editingText={editingText} palette={palette} a={a} />
+          <EditTab
+            sel={sel}
+            selKey={selKey}
+            editingText={editingText}
+            palette={palette}
+            scope={scope}
+            a={a}
+          />
         ) : (
           <ThemeTab
             themeModels={themeModels}
@@ -130,7 +153,8 @@ export function SimplePanel({
 
 function EmptyHint() {
   return (
-    <div className="p-4">
+    // On phones the page itself says "Click any text…"; the panel keeps its room for the page.
+    <div className="hidden p-4 lg:block">
       <div className="rounded-2xl border border-dashed border-border p-5">
         <MousePointerClick size={22} className="text-emerald-400" />
         <p className="mt-3 text-base font-semibold">Click any text on the page to edit it</p>
@@ -163,12 +187,14 @@ function EditTab({
   selKey,
   editingText,
   palette,
+  scope,
   a,
 }: {
   sel: SelectionInfo | null;
   selKey: number;
   editingText: boolean;
   palette: string[];
+  scope: Scope;
   a: SimpleActions;
 }) {
   if (!sel) return <EmptyHint />;
@@ -185,6 +211,7 @@ function EditTab({
         <div className="min-w-0 flex-1">
           <p className={LABEL}>{sel.kindLabel}</p>
           <p className="truncate text-sm font-semibold">{sel.name}</p>
+          <p className="mt-0.5 text-[11px] text-muted-foreground">{SCOPE_NOTE[scope]}</p>
         </div>
         {sel.hasParent && (
           <button
@@ -267,6 +294,7 @@ function EditTab({
           </button>
           <button type="button" className={BTN} onClick={a.toggleHidden}>
             {sel.hidden ? <Eye size={14} /> : <EyeOff size={14} />} {sel.hidden ? "Show" : "Hide"}
+            {scope !== "base" && <span className="sr-only"> on {SCOPE_LABEL[scope]}</span>}
           </button>
           <button
             type="button"

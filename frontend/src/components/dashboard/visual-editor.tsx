@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  type MouseEvent as ReactMouseEvent,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
   ArrowLeft,
@@ -99,6 +106,8 @@ import {
   readModel,
   setDesign,
   setMotion,
+  responsiveFontSize,
+  scopeOnlyStyle,
   setScopedStyles,
   writeModel,
   type Scope,
@@ -266,6 +275,8 @@ export function VisualEditor({
   const [busy, setBusy] = useState("");
   const [dirty, setDirty] = useState(false);
   const [device, setDevice] = useState<Device>("desktop");
+  /** Below lg the Studio shows one side panel under the canvas: the inspector or the layers. */
+  const [sidePane, setSidePane] = useState<"inspect" | "layers">("inspect");
   const [mode, setMode] = useState<Mode>("edit");
   const [zoom, setZoom] = useState<Zoom>("fit");
   const [canvasSize, setCanvasSize] = useState({ w: 1200, h: 800 });
@@ -463,7 +474,11 @@ export function VisualEditor({
       setSection(null);
       return;
     }
-    setSel(describeElement(el, origStyleRef.current.has(el)));
+    const info = describeElement(el, origStyleRef.current.has(el));
+    const deviceScope = scopeRef.current;
+    if (deviceScope !== "base" && scopeOnlyStyle(el, deviceScope, "display") === "none")
+      info.hidden = true;
+    setSel(info);
     setStudio(describeStudio(el, scopeRef.current));
     setSection(sectionFor(el));
   };
@@ -670,6 +685,15 @@ export function VisualEditor({
     const el = selectedRef.current;
     if (!el?.isConnected || guardLocked(el)) return;
     pushUndo();
+    const deviceScope = scopeRef.current;
+    if (deviceScope !== "base" && !el.hasAttribute(ATTR_HIDDEN)) {
+      // On tablet/mobile, Hide only hides it on that screen size (desktop keeps it).
+      const hiddenHere = scopeOnlyStyle(el, deviceScope, "display") === "none";
+      setScopedStyles(el, deviceScope, { display: hiddenHere ? "" : "none" });
+      setDirty(true);
+      refreshSel();
+      return;
+    }
     if (el.hasAttribute(ATTR_HIDDEN)) {
       const prev = el.getAttribute(ATTR_HIDDEN) || "";
       el.removeAttribute(ATTR_HIDDEN);
@@ -1785,7 +1809,11 @@ export function VisualEditor({
           1,
           Math.max(
             0.2,
-            Math.min((canvasSize.w - 48) / deviceWidth, (canvasSize.h - 108) / screenHeight),
+            // Narrow canvases (phones, tablets) fit the width and scroll; fitting the short
+            // canvas height left a thumbnail too small to click.
+            canvasSize.w < 900
+              ? (canvasSize.w - 48) / deviceWidth
+              : Math.min((canvasSize.w - 48) / deviceWidth, (canvasSize.h - 108) / screenHeight),
           ),
         )
       : zoom;
@@ -1872,7 +1900,14 @@ export function VisualEditor({
   const simpleActions: SimpleActions = {
     editText: () => selectedRef.current && startEditing(selectedRef.current),
     setText,
-    style: applyStyle,
+    // Font sizes picked on desktop/tablet shrink on smaller screens instead of staying fixed.
+    style: (props, key) =>
+      applyStyle(
+        props["font-size"]
+          ? { ...props, "font-size": responsiveFontSize(props["font-size"], scopeRef.current) }
+          : props,
+        key,
+      ),
     setFont,
     setLink,
     removeLink,
@@ -1890,6 +1925,18 @@ export function VisualEditor({
     applyTheme: (id) => void onApplyTheme(id),
   };
 
+  /**
+   * Pressing a panel button while typing on the page would move focus out of the text first:
+   * the edit commits, the panel re-lays out (the text box appears) and the button slides away
+   * before the click lands, so Hide/Duplicate/Delete did nothing. Buttons keep the focus where
+   * it is; each action commits the text itself.
+   */
+  const keepTextFocus = (e: ReactMouseEvent) => {
+    if (!editingRef.current) return;
+    const target = e.target as HTMLElement;
+    if (target.closest("button") && !target.closest("input, textarea, select")) e.preventDefault();
+  };
+
   /* ---------------------------------------------------------------- view */
 
   return (
@@ -1897,7 +1944,7 @@ export function VisualEditor({
       className={`flex flex-col overflow-hidden bg-background ${onboarding ? "h-full" : "h-dvh"}`}
     >
       {/* Top bar */}
-      <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-hairline px-3 py-2">
+      <header className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-hairline px-3 py-2 sm:gap-2">
         {!onboarding && (
           <Link
             to="/dashboard"
@@ -1908,7 +1955,7 @@ export function VisualEditor({
             <ArrowLeft size={14} />
           </Link>
         )}
-        <div className="mr-1 min-w-0 max-w-[40vw] sm:max-w-[260px]">
+        <div className="mr-1 min-w-0 max-w-[34vw] sm:max-w-[260px]">
           <p className="flex items-center gap-2 text-sm font-semibold">
             {!simple && (
               <span className="rounded-md bg-emerald-400 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-black">
@@ -1926,7 +1973,7 @@ export function VisualEditor({
         </div>
         {(!simple || routes.length > 1) && (
           <select
-            className="h-8 max-w-[160px] rounded-lg border border-border bg-background px-2 text-xs"
+            className="h-8 max-w-[38vw] rounded-lg sm:max-w-[160px] border border-border bg-background px-2 text-xs"
             value={route}
             onChange={(e) => void onRouteChange(e.target.value)}
             disabled={loading || !!busy}
@@ -1986,8 +2033,10 @@ export function VisualEditor({
             className={TOP_BTN}
             onClick={() => setStyleOpen(true)}
             disabled={loading || !html}
+            title="Site style"
+            aria-label="Site style"
           >
-            <Palette size={14} /> Site style
+            <Palette size={14} /> <span className="hidden sm:inline">Site style</span>
           </button>
         )}
         <button
@@ -2019,16 +2068,19 @@ export function VisualEditor({
           className={TOP_BTN}
           onClick={() => void onSave()}
           disabled={loading || busy === "save"}
+          aria-label={busy === "save" ? "Saving" : "Save"}
         >
-          <Save size={14} /> {busy === "save" ? "Saving…" : "Save"}
+          <Save size={14} />{" "}
+          <span className="hidden sm:inline">{busy === "save" ? "Saving…" : "Save"}</span>
         </button>
         <button
           type="button"
-          className="inline-flex h-9 items-center gap-2 rounded-lg bg-emerald-400 px-4 text-sm font-semibold text-black shadow-[0_0_0_1px_rgba(0,0,0,0.1)] transition-colors hover:bg-emerald-300 disabled:opacity-50"
+          className="inline-flex h-9 items-center gap-2 rounded-lg bg-emerald-400 px-3 text-sm sm:px-4 font-semibold text-black shadow-[0_0_0_1px_rgba(0,0,0,0.1)] transition-colors hover:bg-emerald-300 disabled:opacity-50"
           onClick={() => void onExportClick()}
           disabled={loading || !html || busy === "save"}
+          aria-label="Export"
         >
-          <Download size={15} /> Export
+          <Download size={15} /> <span className="hidden min-[400px]:inline">Export</span>
         </button>
         <input
           ref={fileRef}
@@ -2043,11 +2095,13 @@ export function VisualEditor({
         className={
           simple
             ? "flex min-h-0 flex-1 flex-col lg:grid lg:grid-cols-[minmax(0,1fr)_360px]"
-            : "grid min-h-0 flex-1 grid-cols-[260px_minmax(0,1fr)_340px]"
+            : "flex min-h-0 flex-1 flex-col lg:grid lg:grid-cols-[260px_minmax(0,1fr)_340px]"
         }
       >
         {!simple && (
-          <div className="min-h-0 border-r border-hairline">
+          <div
+            className={`min-h-0 border-hairline lg:block lg:border-r ${sidePane === "layers" ? "order-last max-h-[42dvh] border-t" : "hidden"}`}
+          >
             <StudioLeftPanel
               doc={docRef.current}
               sections={sections}
@@ -2061,9 +2115,9 @@ export function VisualEditor({
         )}
 
         {/* Canvas */}
-        <div className="flex min-h-0 flex-1 flex-col bg-[#101010]">
+        <div className="flex min-h-[44dvh] flex-1 flex-col bg-[#101010] lg:min-h-0">
           {!simple && (
-            <div className="flex shrink-0 items-center gap-2 border-b border-hairline px-3 py-1.5 text-[11px]">
+            <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-hairline px-3 py-1.5 text-[11px]">
               <div className="flex rounded-lg border border-border p-0.5">
                 {(
                   [
@@ -2082,11 +2136,20 @@ export function VisualEditor({
                   </button>
                 ))}
               </div>
-              <span className="text-muted-foreground">
+              <button
+                type="button"
+                className="flex h-6 items-center gap-1 rounded-md border border-border px-2 lg:hidden"
+                onClick={() => setSidePane((p) => (p === "layers" ? "inspect" : "layers"))}
+              >
+                {sidePane === "layers" ? "Inspector" : "Layers"}
+              </button>
+              <span className="hidden text-muted-foreground sm:inline">
                 {DEVICES.find((d) => d.id === device)!.label} · {deviceWidth}px ·{" "}
                 {Math.round(scale * 100)}%
               </span>
-              <span className="text-muted-foreground">· {sections.length} sections</span>
+              <span className="hidden text-muted-foreground md:inline">
+                · {sections.length} sections
+              </span>
               <select
                 className="ml-auto h-6 rounded-md border border-border bg-background px-1.5 text-[11px]"
                 value={String(zoom)}
@@ -2179,7 +2242,7 @@ export function VisualEditor({
             {mode !== "source" && !loading && html && (
               <div className="pointer-events-none sticky bottom-3 flex justify-center">
                 <span
-                  className={`rounded-full border border-white/10 bg-black/80 px-3 py-1 text-white/80 backdrop-blur ${simple ? "text-xs" : "text-[11px]"}`}
+                  className={`rounded-full border border-white/10 bg-black/80 px-3 py-1 text-white/80 backdrop-blur ${simple ? "text-xs" : "hidden text-[11px] sm:inline"}`}
                 >
                   {simple
                     ? editingText
@@ -2195,10 +2258,11 @@ export function VisualEditor({
         </div>
 
         <div
+          onMouseDown={keepTextFocus}
           className={
             simple
-              ? "max-h-[46dvh] min-h-0 shrink-0 border-t border-hairline lg:max-h-none lg:border-l lg:border-t-0"
-              : "min-h-0 border-l border-hairline"
+              ? "max-h-[40dvh] min-h-0 shrink-0 overflow-auto border-t border-hairline lg:max-h-none lg:border-l lg:border-t-0"
+              : `min-h-0 border-hairline lg:block lg:max-h-none lg:border-l lg:border-t-0 ${sidePane === "inspect" ? "max-h-[42dvh] overflow-auto border-t" : "hidden"}`
           }
         >
           {simple ? (
@@ -2212,6 +2276,7 @@ export function VisualEditor({
               themePending={themePending}
               themeError={themeError}
               disabled={loading || !html}
+              scope={scope}
               actions={simpleActions}
             />
           ) : (

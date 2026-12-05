@@ -191,6 +191,29 @@ export function declaredStyle(el: HTMLElement, scope: Scope, prop: string): stri
   return entry?.base?.[prop] || el.style.getPropertyValue(prop) || "";
 }
 
+/** The value set for exactly this scope (not inherited from a wider one), or "". */
+export function scopeOnlyStyle(el: HTMLElement, scope: Exclude<Scope, "base">, prop: string) {
+  const id = elementId(el);
+  const entry = id ? readModel(el.ownerDocument).styles[id] : undefined;
+  return entry?.[scope]?.[prop] ?? "";
+}
+
+/**
+ * A font size picked on a wide screen, made to shrink on smaller ones: full size from the
+ * screen it was set on (desktop: 1024px and up) and scaled down below it, but never under 60%
+ * (or 16px). Without this a 90px desktop heading stays 90px on a phone and breaks the layout.
+ */
+export function responsiveFontSize(value: string, scope: Scope): string {
+  const m = /^(\d+(?:\.\d+)?)px$/.exec(value.trim());
+  if (!m || scope === "mobile") return value;
+  const px = Number(m[1]);
+  const min = Math.min(px, Math.max(16, Math.round(px * 0.6)));
+  if (min >= px) return value;
+  const anchor = scope === "base" ? SCOPE_MAX_WIDTH.tablet : 820;
+  const vw = Math.round((px / anchor) * 100000) / 1000;
+  return `clamp(${min}px, ${vw}vw, ${px}px)`;
+}
+
 export function hasDeviceOverrides(el: HTMLElement): boolean {
   const id = elementId(el);
   if (!id) return false;
