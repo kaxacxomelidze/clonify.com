@@ -25,8 +25,8 @@ export function LandingPage() {
       <Navbar />
       <main>
         <Hero />
-        <Orbit />
         <Freedom />
+        <Orbit />
         <Stats />
         <Problem />
         <HowItWorks />
