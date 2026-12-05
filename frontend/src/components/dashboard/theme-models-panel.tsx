@@ -16,7 +16,10 @@ function Swatches({ model }: { model: ThemeModel }) {
         className="absolute inset-x-2 top-2 h-3 rounded"
         style={{ background: surface, boxShadow: `inset 0 0 0 1px ${model.colors.border}` }}
       />
-      <span className="absolute bottom-2 left-2 h-1.5 w-8 rounded-full" style={{ background: text }} />
+      <span
+        className="absolute bottom-2 left-2 h-1.5 w-8 rounded-full"
+        style={{ background: text }}
+      />
       <span className="absolute bottom-2 right-7 h-3 w-4 rounded" style={{ background: accent2 }} />
       <span className="absolute bottom-2 right-2 h-3 w-4 rounded" style={{ background: accent }} />
     </span>
@@ -65,18 +68,22 @@ export function SiteStylePanel({
           Site style
           {open ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
         </button>
-        <span className="text-xs text-muted-foreground">
+        <span className="min-w-0 basis-full text-xs text-muted-foreground sm:basis-auto sm:flex-1">
           {active ? `${active.name} (${active.group})` : "Original"} · one click restyles every page
           of this clone (editor, ZIP, Figma, GitHub).
         </span>
         <button
           type="button"
-          className={`ml-auto inline-flex items-center gap-1.5 rounded-xl border border-border px-2.5 py-1.5 text-xs transition-colors hover:bg-accent disabled:pointer-events-none disabled:opacity-40 ${activeId === null ? "bg-primary text-primary-foreground hover:bg-primary" : ""}`}
+          className={`ml-auto inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-border px-2.5 py-1.5 text-xs transition-colors hover:bg-accent disabled:pointer-events-none disabled:opacity-40 ${activeId === null ? "bg-primary text-primary-foreground hover:bg-primary" : ""}`}
           onClick={() => onApply(null)}
           disabled={disabled || busy || activeId === null}
           title="Restore the original site style"
         >
-          {pendingId === null ? <Loader2 size={14} className="animate-spin" /> : <RotateCcw size={14} />}
+          {pendingId === null ? (
+            <Loader2 size={14} className="animate-spin" />
+          ) : (
+            <RotateCcw size={14} />
+          )}
           Original
         </button>
       </div>
@@ -110,7 +117,10 @@ export function SiteStylePanel({
                   </button>
                 ))}
               </div>
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 md:grid-cols-6 xl:grid-cols-8">
+              <div
+                className="grid gap-2"
+                style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 104px), 1fr))" }}
+              >
                 {visible.map((m) => {
                   const isActive = m.id === activeId;
                   const isPending = pendingId === m.id;
@@ -118,7 +128,7 @@ export function SiteStylePanel({
                     <button
                       key={m.id}
                       type="button"
-                      className={`group relative flex flex-col gap-1.5 rounded-xl border p-1.5 text-left transition-colors disabled:pointer-events-none disabled:opacity-50 ${isActive ? "border-primary ring-2 ring-primary/40" : "border-border hover:bg-accent"}`}
+                      className={`group relative flex flex-col gap-1.5 rounded-xl border p-1.5 text-left transition-colors disabled:pointer-events-none ${isActive ? "border-primary ring-2 ring-primary/40" : "border-border hover:bg-accent disabled:opacity-50"}`}
                       onClick={() => onApply(m.id)}
                       disabled={disabled || busy || isActive}
                       aria-pressed={isActive}
@@ -134,7 +144,9 @@ export function SiteStylePanel({
                         ) : null}
                       </span>
                       {group === ALL && (
-                        <span className="-mt-1 px-0.5 text-[10px] text-muted-foreground">{m.group}</span>
+                        <span className="-mt-1 truncate px-0.5 text-[10px] text-muted-foreground">
+                          {m.group}
+                        </span>
                       )}
                     </button>
                   );

@@ -194,7 +194,7 @@ function isTypingTarget(el: Element | null) {
 }
 
 const TOP_BTN =
-  "inline-flex h-8 items-center gap-1.5 rounded-lg border border-border px-2.5 text-xs transition-colors hover:bg-accent disabled:pointer-events-none disabled:opacity-40";
+  "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-border px-2.5 text-xs transition-colors hover:bg-accent disabled:pointer-events-none disabled:opacity-40";
 
 /** "simple" (default): click text to type, one panel. "advanced": the full Studio. */
 type UiMode = "simple" | "advanced";
@@ -274,7 +274,13 @@ export function VisualEditor({
   }, [loading]);
   const [busy, setBusy] = useState("");
   const [dirty, setDirty] = useState(false);
-  const [device, setDevice] = useState<Device>("desktop");
+  const [device, setDevice] = useState<Device>(() =>
+    typeof window !== "undefined" && window.innerWidth < 640
+      ? "mobile"
+      : typeof window !== "undefined" && window.innerWidth < 1024
+        ? "tablet"
+        : "desktop",
+  );
   /** Below lg the Studio shows one side panel under the canvas: the inspector or the layers. */
   const [sidePane, setSidePane] = useState<"inspect" | "layers">("inspect");
   const [mode, setMode] = useState<Mode>("edit");
@@ -1654,6 +1660,13 @@ export function VisualEditor({
     [outDir],
   );
 
+  // The editor writes the open page into the URL itself (syncRouteInUrl), so the clone is
+  // (re)loaded only when outDir changes. Reloading on every URL change fetched the page twice
+  // and charged the edit quota again on every page switch.
+  const initialRouteRef = useRef(initialRoute);
+  initialRouteRef.current = initialRoute;
+  const routeRef = useRef(route);
+  routeRef.current = route;
   useEffect(() => {
     editQuotaChargedRef.current = false;
     let cancelled = false;
@@ -1666,7 +1679,8 @@ export function VisualEditor({
           (r) => !/\.html?$/i.test(r) || !list.includes(r.replace(/\.html?$/i, "")),
         );
         setRoutes(normalized);
-        const start = normalized.includes(initialRoute) ? initialRoute : normalized[0] || "/";
+        const want = initialRouteRef.current;
+        const start = normalized.includes(want) ? want : normalized[0] || "/";
         setRoute(start);
         syncRouteInUrl(start);
         await load(start);
@@ -1681,7 +1695,17 @@ export function VisualEditor({
       cancelled = true;
       loadGenRef.current += 1;
     };
-  }, [outDir, initialRoute, load, syncRouteInUrl]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [outDir]);
+
+  // The route in the URL changed from outside the editor (back/forward, a link): show it.
+  useEffect(() => {
+    if (!routes.length || initialRoute === routeRef.current || !routes.includes(initialRoute))
+      return;
+    setRoute(initialRoute);
+    void load(initialRoute);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialRoute]);
 
   useEffect(() => {
     if (!dirty) return;
@@ -1955,7 +1979,7 @@ export function VisualEditor({
             <ArrowLeft size={14} />
           </Link>
         )}
-        <div className="mr-1 min-w-0 max-w-[34vw] sm:max-w-[260px]">
+        <div className="mr-auto min-w-0 max-w-[34vw] sm:mr-1 sm:max-w-[260px]">
           <p className="flex items-center gap-2 text-sm font-semibold">
             {!simple && (
               <span className="rounded-md bg-emerald-400 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-black">
@@ -1973,7 +1997,7 @@ export function VisualEditor({
         </div>
         {(!simple || routes.length > 1) && (
           <select
-            className="h-8 max-w-[38vw] rounded-lg sm:max-w-[160px] border border-border bg-background px-2 text-xs"
+            className="h-8 min-w-0 max-w-[30vw] rounded-lg sm:max-w-[160px] border border-border bg-background px-2 text-xs"
             value={route}
             onChange={(e) => void onRouteChange(e.target.value)}
             disabled={loading || !!busy}
@@ -1987,82 +2011,88 @@ export function VisualEditor({
           </select>
         )}
 
-        <div
-          className="mx-auto flex items-center gap-0.5 rounded-xl border border-border p-0.5"
-          role="group"
-          aria-label="Screen size"
-        >
-          {DEVICES.map(({ id, label, Icon }) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setDevice(id)}
-              aria-pressed={device === id}
-              aria-label={label}
-              title={label}
-              className={`flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs transition-colors ${device === id ? "bg-accent text-foreground shadow-[inset_0_0_0_1px_var(--border)]" : "text-muted-foreground hover:text-foreground"}`}
-            >
-              <Icon size={13} /> <span className="hidden md:inline">{label}</span>
-            </button>
-          ))}
-        </div>
+        {/* Phones: Save and Export stay on the first row; the other tools get their own row
+            and scroll sideways instead of wrapping. */}
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 max-sm:order-last max-sm:basis-full max-sm:overflow-x-auto max-sm:[scrollbar-width:none] sm:gap-2">
+          <div
+            className="mx-auto flex shrink-0 items-center gap-0.5 rounded-xl border border-border p-0.5 max-sm:ml-0"
+            role="group"
+            aria-label="Screen size"
+          >
+            {DEVICES.map(({ id, label, Icon }) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setDevice(id)}
+                aria-pressed={device === id}
+                aria-label={label}
+                title={label}
+                className={`flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs transition-colors ${device === id ? "bg-accent text-foreground shadow-[inset_0_0_0_1px_var(--border)]" : "text-muted-foreground hover:text-foreground"}`}
+              >
+                <Icon size={13} /> <span className="hidden xl:inline">{label}</span>
+              </button>
+            ))}
+          </div>
 
-        <button
-          type="button"
-          className={TOP_BTN}
-          onClick={undo}
-          disabled={loading || !history.undo}
-          title="Undo (Ctrl+Z)"
-          aria-label="Undo"
-        >
-          <Undo2 size={14} />
-        </button>
-        <button
-          type="button"
-          className={TOP_BTN}
-          onClick={redo}
-          disabled={loading || !history.redo}
-          title="Redo (Ctrl+Shift+Z)"
-          aria-label="Redo"
-        >
-          <Redo2 size={14} />
-        </button>
-        {!simple && (
           <button
             type="button"
             className={TOP_BTN}
-            onClick={() => setStyleOpen(true)}
+            onClick={undo}
+            disabled={loading || !history.undo}
+            title="Undo (Ctrl+Z)"
+            aria-label="Undo"
+          >
+            <Undo2 size={14} />
+          </button>
+          <button
+            type="button"
+            className={TOP_BTN}
+            onClick={redo}
+            disabled={loading || !history.redo}
+            title="Redo (Ctrl+Shift+Z)"
+            aria-label="Redo"
+          >
+            <Redo2 size={14} />
+          </button>
+          {!simple && (
+            <button
+              type="button"
+              className={TOP_BTN}
+              onClick={() => setStyleOpen(true)}
+              disabled={loading || !html}
+              title="Site style"
+              aria-label="Site style"
+            >
+              <Palette size={14} /> <span className="hidden xl:inline">Site style</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className={TOP_BTN}
+            onClick={() => void openLivePreview()}
             disabled={loading || !html}
-            title="Site style"
-            aria-label="Site style"
+            title="Open the website in a new tab"
           >
-            <Palette size={14} /> <span className="hidden sm:inline">Site style</span>
+            <ExternalLink size={14} /> <span className="hidden lg:inline">Preview</span>
           </button>
-        )}
-        <button
-          type="button"
-          className={TOP_BTN}
-          onClick={() => void openLivePreview()}
-          disabled={loading || !html}
-          title="Open the website in a new tab"
-        >
-          <ExternalLink size={14} /> <span className="hidden lg:inline">Preview</span>
-        </button>
-        {!onboarding && (
-          <button
-            type="button"
-            className={TOP_BTN}
-            onClick={() => setUiMode(simple ? "advanced" : "simple")}
-            title={
-              simple
-                ? "Layers, layout, motion and code — for experienced users"
-                : "Back to the simple click-and-type editor"
-            }
-          >
-            <SlidersHorizontal size={14} />
-            <span className="hidden lg:inline">{simple ? "Advanced editor" : "Simple editor"}</span>
-          </button>
-        )}
+          {!onboarding && (
+            <button
+              type="button"
+              className={TOP_BTN}
+              onClick={() => setUiMode(simple ? "advanced" : "simple")}
+              title={
+                simple
+                  ? "Layers, layout, motion and code — for experienced users"
+                  : "Back to the simple click-and-type editor"
+              }
+            >
+              <SlidersHorizontal size={14} />
+              <span className="hidden lg:inline">
+                {simple ? "Advanced editor" : "Simple editor"}
+              </span>
+            </button>
+          )}
+        </div>
         <button
           type="button"
           className={TOP_BTN}
@@ -2071,16 +2101,16 @@ export function VisualEditor({
           aria-label={busy === "save" ? "Saving" : "Save"}
         >
           <Save size={14} />{" "}
-          <span className="hidden sm:inline">{busy === "save" ? "Saving…" : "Save"}</span>
+          <span className="hidden lg:inline">{busy === "save" ? "Saving…" : "Save"}</span>
         </button>
         <button
           type="button"
-          className="inline-flex h-9 items-center gap-2 rounded-lg bg-emerald-400 px-3 text-sm sm:px-4 font-semibold text-black shadow-[0_0_0_1px_rgba(0,0,0,0.1)] transition-colors hover:bg-emerald-300 disabled:opacity-50"
+          className="inline-flex h-8 shrink-0 items-center gap-2 rounded-lg bg-emerald-400 px-3 text-sm font-semibold md:px-4 text-black shadow-[0_0_0_1px_rgba(0,0,0,0.1)] transition-colors hover:bg-emerald-300 disabled:opacity-50"
           onClick={() => void onExportClick()}
           disabled={loading || !html || busy === "save"}
           aria-label="Export"
         >
-          <Download size={15} /> <span className="hidden min-[400px]:inline">Export</span>
+          <Download size={15} /> <span className="hidden md:inline">Export</span>
         </button>
         <input
           ref={fileRef}
@@ -2115,7 +2145,7 @@ export function VisualEditor({
         )}
 
         {/* Canvas */}
-        <div className="flex min-h-[44dvh] flex-1 flex-col bg-[#101010] lg:min-h-0">
+        <div className="flex min-h-[38dvh] flex-1 flex-col bg-[#101010] lg:min-h-0">
           {!simple && (
             <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-hairline px-3 py-1.5 text-[11px]">
               <div className="flex rounded-lg border border-border p-0.5">
@@ -2261,7 +2291,7 @@ export function VisualEditor({
           onMouseDown={keepTextFocus}
           className={
             simple
-              ? "max-h-[40dvh] min-h-0 shrink-0 overflow-auto border-t border-hairline lg:max-h-none lg:border-l lg:border-t-0"
+              ? "max-h-[45dvh] min-h-0 shrink-0 overflow-auto overscroll-contain border-t border-hairline lg:max-h-none lg:border-l lg:border-t-0"
               : `min-h-0 border-hairline lg:block lg:max-h-none lg:border-l lg:border-t-0 ${sidePane === "inspect" ? "max-h-[42dvh] overflow-auto border-t" : "hidden"}`
           }
         >
