@@ -62,10 +62,6 @@ export function HowItWorks() {
       <div className="site-width">
         <div className="section-heading-row">
           <div>
-            <p className="section-index">
-              <span>{tr("03 / THE PROCESS")}</span>
-              <i />
-            </p>
             <h2 className="editorial-heading">
               <SplitHeading
                 as="span"

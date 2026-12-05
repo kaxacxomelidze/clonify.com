@@ -52,7 +52,6 @@ export function Features() {
       <div className="site-width">
         <div className="section-heading-row">
           <div>
-            <p className="section-index">{tr("04 / YOUR UNFAIR ADVANTAGE")}</p>
             <SplitHeading
               as="h2"
               scrollTriggered

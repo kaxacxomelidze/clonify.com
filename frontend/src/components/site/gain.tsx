@@ -26,7 +26,6 @@ export function Gain() {
   return (
     <section className="gain-section">
       <div className="site-width">
-        <p className="section-index">{tr("06 / WHAT YOU ACTUALLY GAIN")}</p>
         <div className="gain-head">
           <SplitHeading
             as="h2"

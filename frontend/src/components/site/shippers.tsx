@@ -24,7 +24,6 @@ export function Shippers() {
       <div className="site-width">
         <div className="section-heading-row">
           <div>
-            <p className="section-index">{tr("07 / FOR PEOPLE IN MOTION")}</p>
             <SplitHeading
               as="h2"
               scrollTriggered

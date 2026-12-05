@@ -11,7 +11,6 @@ export function FinalCta() {
       </div>
       <div className="site-width">
         <Reveal>
-          <p className="section-index">{tr("11 / THE NEXT MOVE IS YOURS")}</p>
         </Reveal>
         <SplitHeading
           as="h2"

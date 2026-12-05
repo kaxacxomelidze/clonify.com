@@ -38,7 +38,6 @@ export function Problem() {
   return (
     <section className="problem-section">
       <div className="site-width">
-        <p className="section-index">{tr("02 / A BETTER STARTING POINT")}</p>
         <div className="problem-layout">
           <div>
             <SplitHeading

@@ -21,6 +21,18 @@ const CARD_COPY: Record<PlanKey, { note: string; blurb: string; action: string }
   },
 };
 
+/** "10 Website Clones / Month" → the amount ("10", "Unlimited") set in bold. */
+function FeatureLabel({ text }: { text: string }) {
+  const m = /^(\d+|Unlimited)(\s.*Clones.*)$/.exec(text);
+  if (!m) return <span>{text}</span>;
+  return (
+    <span>
+      <strong className="plan-feature-amount">{m[1]}</strong>
+      {m[2]}
+    </span>
+  );
+}
+
 export function Pricing() {
   const { t: tr, language, locale } = useSiteLanguage();
   const amount = (value: number) =>
@@ -61,22 +73,16 @@ export function Pricing() {
   return (
     <section id="pricing" className="pricing-section">
       <div className="site-width">
-        <div className="section-heading-row">
-          <div>
-            <p className="section-index">{tr("09 / AN INVESTMENT IN MOMENTUM")}</p>
+        <div className="pricing-heading">
+          <h2 className="editorial-heading">
+            <SplitHeading as="span" scrollTriggered text={tr("Cheaper than a")} />{" "}
             <SplitHeading
-              as="h2"
-              scrollTriggered
-              text={tr("Cheaper than a")}
-              className="editorial-heading"
-            />
-            <SplitHeading
-              as="h2"
+              as="span"
               scrollTriggered
               text={tr("developer's hour.")}
-              className="editorial-heading muted-type"
+              className="muted-type"
             />
-          </div>
+          </h2>
           <div className="billing-controls">
             <div className="billing-toggle" aria-label={tr("Billing period")}>
               {[tr("Monthly"), tr("Yearly")].map((label) => (
@@ -118,9 +124,7 @@ export function Pricing() {
               data-plan={p.name}
             >
               <div className="plan-topline">
-                <span>
-                  0{i + 1} {tr("/ YOUR NEXT CHAPTER")}
-                </span>
+                <span />
                 {p.popular && <span className="popular-label">{tr("Most popular")}</span>}
               </div>
               <h3>
@@ -173,7 +177,7 @@ export function Pricing() {
                       <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
                         <path d="m3 8 3 3 7-7" stroke="currentColor" strokeWidth="1.3" />
                       </svg>
-                      {tr(f.label)}
+                      <FeatureLabel text={tr(f.label)} />
                     </li>
                   ) : (
                     <li key={f.label} className="plan-feature-excluded">

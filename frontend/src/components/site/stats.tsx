@@ -11,7 +11,6 @@ export function Stats() {
     <section className="metrics-section" aria-label={tr("Clonyfy in numbers")}>
       <div className="site-width metrics-layout">
         <div className="main-metric">
-          <span className="section-index">{tr("A LITTLE PROOF. A LOT OF POSSIBILITY.")}</span>
           <strong>
             +<CountUp to={14600} format={(value) => value.toLocaleString(locale)} />
           </strong>

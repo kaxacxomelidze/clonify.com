@@ -35,7 +35,6 @@ export function Faq() {
     <section id="faq" className="faq-section">
       <div className="site-width faq-layout">
         <div>
-          <p className="section-index">{tr("10 / GOOD QUESTIONS")}</p>
           <SplitHeading
             as="h2"
             scrollTriggered

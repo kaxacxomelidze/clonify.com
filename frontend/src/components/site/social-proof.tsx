@@ -68,7 +68,6 @@ export function SocialProof() {
   return (
     <section className="testimonials-section">
       <div className="site-width">
-        <p className="section-index">{tr("08 / IN GOOD COMPANY")}</p>
         <div className="testimonial-layout">
           <div>
             <SplitHeading

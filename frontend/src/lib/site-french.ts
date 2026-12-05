@@ -256,6 +256,8 @@ export const frenchCopy: Record<string, string> = {
   "10 Website Clones / Month": "10 sites clonés par mois",
   "30 Website Clones / Month": "30 sites clonés par mois",
   "Unlimited Website Clones": "Clonage de sites illimité",
+  "Everything in Starter + Growth": "Tout Starter + Growth inclus",
+  "Clone Extension": "Extension de clonage",
   "Unlimited Screens": "Écrans illimités",
   "Code & ZIP Export": "Export du code et en ZIP",
   "Visual Builder & Editor": "Création et édition visuelles",

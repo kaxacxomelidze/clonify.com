@@ -575,11 +575,11 @@ a:hover .brand-lockup > svg {
 }
 .orbit-pill-inner {
   display: block;
-  padding: 11px 15px;
+  padding: 13px 20px;
   border: 1px solid var(--border);
   background: var(--background);
-  border-radius: 5px;
-  font-size: var(--site-text-label);
+  border-radius: 6px;
+  font-size: 17px;
   color: var(--muted-foreground);
   white-space: nowrap;
 }
@@ -732,8 +732,18 @@ a:hover .brand-lockup > svg {
     transform: none;
   }
 }
+.pricing-heading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+.pricing-heading .editorial-heading {
+  white-space: nowrap;
+}
 .billing-controls {
-  text-align: right;
+  text-align: center;
+  margin-top: 32px;
 }
 .billing-toggle {
   display: inline-flex;
@@ -918,6 +928,10 @@ a:hover .brand-lockup > svg {
   height: 14px;
   flex: 0 0 auto;
   margin-top: 2px;
+  color: #22c55e;
+}
+.plan-feature-amount {
+  font-weight: 700;
   color: var(--foreground);
 }
 /* Not included in the plan: a clear red ❌, the label stays readable. */
@@ -1080,8 +1094,8 @@ a:hover .brand-lockup > svg {
     font-size: 25px;
   }
   .orbit-pill-inner {
-    font-size: var(--site-text-label);
-    padding: 10px;
+    font-size: 15px;
+    padding: 10px 12px;
   }
 }
 @media (min-width: 768px) and (max-width: 1100px) {
@@ -1321,7 +1335,7 @@ a:hover .brand-lockup > svg {
     min-width: 0;
   }
   .orbit-pill-inner {
-    font-size: var(--site-text-label);
+    font-size: 14px;
     white-space: normal;
     text-align: center;
     padding: 10px 7px;
@@ -1375,13 +1389,16 @@ a:hover .brand-lockup > svg {
   .quote-mark {
     font-size: 55px;
   }
+  .pricing-heading .editorial-heading {
+    white-space: normal;
+  }
   .billing-controls {
-    text-align: left;
-    margin-top: 28px;
+    text-align: center;
+    margin-top: 24px;
   }
   .billing-controls > span {
-    display: inline-block;
-    margin-left: 15px;
+    display: block;
+    margin-left: 0;
     font-size: var(--site-text-caption);
   }
   .billing-toggle button {

@@ -14,7 +14,6 @@ export function Orbit() {
   return (
     <section className="possibility-section">
       <div className="site-width">
-        <p className="section-index">{tr("01 / LESS EXCUSES. MORE POSSIBILITIES.")}</p>
         <OrbitScene>
           <svg className="orbit-art" viewBox="0 0 700 700" fill="none" aria-hidden="true">
             <circle cx="350" cy="350" r="275" stroke="currentColor" opacity=".12" />

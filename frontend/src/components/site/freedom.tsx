@@ -7,7 +7,6 @@ export function Freedom() {
     <section className="freedom-section">
       <div className="site-width freedom-layout">
         <div>
-          <p className="section-index">{tr("05 / OWN EVERY PIXEL")}</p>
           <SplitHeading
             as="h2"
             scrollTriggered
