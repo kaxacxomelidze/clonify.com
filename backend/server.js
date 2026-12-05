@@ -33,7 +33,7 @@ import {
 import { gitAvailable, pushCloneWithGit } from './lib/gitPush.js';
 import { htmlToFigmaSvg, htmlToFigmaScene, exportCloneToFigmaZip, routeToSvgFilename } from './lib/figmaExport.js';
 import { svgToFigmaScene, slimFigmaSceneForTransport } from './lib/figmaSceneGraph.js';
-import { buildVisibilityPatchHtml, buildScrollAnimationsPatchHtml, bakeStaticMediaVisibilityHtml, restoreUiLayerClasses, stripTrackingNoscript } from './lib/cloneServePatches.js';
+import { buildVisibilityPatchHtml, buildScrollAnimationsPatchHtml, bakeStaticMediaVisibilityHtml, restoreUiLayerClasses, stripTrackingNoscript, localizeSvgSpriteRefs } from './lib/cloneServePatches.js';
 import { buildPreviewNavigationScript, buildInteractionRuntimeScript, buildAnimationRuntimeScript, buildLiveBridgeScript } from './lib/clonePreviewRuntime.js';
 import { getThemeModel, buildThemeEngineModule, stripThemeArtifacts, applyThemeScriptToHtml } from './lib/themeModels.js';
 import { ensureLocalSchema, claimWebhookEvent, releaseWebhookEvent, purgeCloneArtifacts, insertTrackEvent, getFunnelCounts } from './local-supabase-compat.js';
@@ -3597,6 +3597,8 @@ async function rewritePreviewAssetUrls(html, outDir, options = {}) {
     keepScripts = false,
   } = options;
   let out = bakeStaticMediaVisibilityHtml(rewriteBareAssetUrls(layerFallbackFonts(html), outDir));
+  // Sprite icons (`<use href="/#id">`) must point into this document, not the site root.
+  if (!keepScripts) out = localizeSvgSpriteRefs(out);
   // Force-show body even if the original site relies on JS hydration to reveal
   // content. Many SSG/SPA sites ship initial HTML with opacity:0 / visibility:hidden
   // and only reveal once React hydrates — but in a clone the hydration JS often
