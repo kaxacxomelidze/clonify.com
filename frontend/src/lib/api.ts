@@ -330,7 +330,11 @@ export type FunnelEvent =
   | "onboarding_completed"
   | "paywall_viewed"
   | "purchase_view"
-  | "checkout_started";
+  | "checkout_started"
+  | "downsell_viewed"
+  | "onboarding_question_1"
+  | "onboarding_question_2"
+  | "onboarding_question_3";
 
 const trackedOnce = new Set<string>();
 
@@ -769,11 +773,22 @@ export async function startWhopCheckout(
   plan: string,
   interval: "monthly" | "annual" = "monthly",
   returnPath?: string,
+  extra: { addon?: boolean; offer?: "downsell" | undefined } = {},
 ) {
-  return apiFetch<{ url: string; checkoutId?: string }>("/api/payments/whop/checkout", {
-    method: "POST",
-    body: { plan, interval, affiliate: getAffiliateCode(), ...(returnPath ? { returnPath } : {}) },
-  });
+  return apiFetch<{ url: string; checkoutId?: string; promoCode?: string }>(
+    "/api/payments/whop/checkout",
+    {
+      method: "POST",
+      body: {
+        plan,
+        interval,
+        affiliate: getAffiliateCode(),
+        ...(returnPath ? { returnPath } : {}),
+        ...(extra.addon ? { addon: true } : {}),
+        ...(extra.offer ? { offer: extra.offer } : {}),
+      },
+    },
+  );
 }
 
 export async function syncWhopCheckout() {
@@ -1115,6 +1130,7 @@ export type PublicConfig = {
   mixpanel_token?: string;
   /** The hard paywall's exit offer (Growth, 50% off the first year) can be bought. */
   downsell_enabled?: boolean;
+  addon_bundle_enabled?: boolean;
 };
 
 export async function fetchPublicConfig() {

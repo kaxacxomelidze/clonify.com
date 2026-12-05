@@ -10,8 +10,6 @@ export function FinalCta() {
         <BrandMark />
       </div>
       <div className="site-width">
-        <Reveal>
-        </Reveal>
         <SplitHeading
           as="h2"
           scrollTriggered

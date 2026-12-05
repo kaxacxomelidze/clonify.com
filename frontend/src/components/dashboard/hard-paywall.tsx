@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
-import { Check, ChevronDown, Gift, Loader2, Lock, TrendingUp, X } from "lucide-react";
+import { ChevronDown, Gift, Loader2, Lock, TrendingUp, X } from "lucide-react";
 import { PlanFeatureList } from "@/components/pricing/plan-feature-list";
-import { ApiError, getPublicConfig, startWhopDownsell, track } from "@/lib/api";
+import { getPublicConfig, track } from "@/lib/api";
 import {
   DOWNSELL,
   PRICING_PLANS,
@@ -47,7 +47,9 @@ function currentReturnPath(): string | undefined {
 /**
  * Hard paywall, the remakeit "same system": billing toggle, plans as radio rows, what the
  * selected plan unlocks (✓ and ❌), a short FAQ and one "Continue with <Plan>" button that
- * opens checkout. Its X shows the exit offer (when that Whop plan is configured), else closes.
+ * opens checkout. Its X just closes. The exit offer (50% off Growth's first year) appears
+ * when the visitor tries to leave the browser tab instead: the pointer heading for the tab
+ * bar, or the browser's "Leave site?" prompt answered with Stay.
  */
 export function HardPaywall({
   onClose,
@@ -82,8 +84,37 @@ export function HardPaywall({
     };
   }, [source]);
 
-  /** The X: one last offer when it can be bought, otherwise just close. */
-  const dismiss = () => (downsellEnabled ? setShowExit(true) : onClose());
+  /** The X closes the paywall; it never triggers the exit offer. */
+  const dismiss = () => onClose();
+
+  // Exit intent → the one-time 50% offer (once per paywall, only when Whop can sell it).
+  useEffect(() => {
+    if (!downsellEnabled) return;
+    let shown = false;
+    const offer = () => {
+      if (shown) return;
+      shown = true;
+      track("downsell_viewed", { source }, false);
+      setShowExit(true);
+    };
+    // Desktop: the pointer leaves through the top edge, toward the tabs / close button.
+    const onMouseOut = (e: MouseEvent) => {
+      if (!e.relatedTarget && e.clientY <= 0) offer();
+    };
+    // Closing or reloading the tab: the browser asks "Leave site?"; if they stay, the offer shows.
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (shown) return;
+      e.preventDefault();
+      e.returnValue = "";
+      window.setTimeout(offer, 50);
+    };
+    document.addEventListener("mouseout", onMouseOut);
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => {
+      document.removeEventListener("mouseout", onMouseOut);
+      window.removeEventListener("beforeunload", onBeforeUnload);
+    };
+  }, [downsellEnabled, source]);
 
   function continueToCheckout() {
     setBusy(true);
@@ -119,7 +150,7 @@ export function HardPaywall({
             />
           ) : (
             <>
-              <div className="flex-1 overflow-y-auto px-5 pb-4 pt-5 sm:px-6">
+              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pb-4 pt-5 sm:px-6">
                 <div className="flex items-start justify-between gap-3">
                   <div className="pt-1">
                     <DialogPrimitive.Title className="text-xl font-semibold tracking-tight">
@@ -227,7 +258,9 @@ export function HardPaywall({
                             <span className="text-xs font-normal text-muted-foreground">/mo</span>
                           </span>
                           <span className="block text-[11px] text-muted-foreground">
-                            {yearly ? `${usd(annualTotal(p.monthly))} billed yearly` : "Billed monthly"}
+                            {yearly
+                              ? `${usd(annualTotal(p.monthly))} billed yearly`
+                              : "Billed monthly"}
                           </span>
                         </span>
                       </button>
@@ -284,8 +317,7 @@ export function HardPaywall({
                   {usd(dueToday)} due today, then every {yearly ? "year" : "month"} · Cancel anytime
                 </p>
                 <p className="mt-1 flex items-center justify-center gap-1.5 text-[11px] text-muted-foreground">
-                  <Lock className="h-3 w-3" /> Secure payment by Whop · Add-on at checkout: +15
-                  website clones for $20
+                  <Lock className="h-3 w-3" /> Secure payment by Whop
                 </p>
               </div>
             </>
@@ -297,7 +329,7 @@ export function HardPaywall({
 }
 
 /**
- * Exit offer shown when the paywall's X is clicked: Growth at 50% off the first year,
+ * Exit offer shown on exit intent (leaving the tab): Growth at 50% off the first year,
  * then the regular yearly price.
  */
 function ExitOffer({
@@ -311,20 +343,21 @@ function ExitOffer({
   onClose: () => void;
   onBack: () => void;
 }) {
+  const navigate = useNavigate();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
 
-  async function claim() {
-    setError("");
+  function claim() {
     setBusy(true);
-    track("checkout_started", { plan: DOWNSELL.plan, interval: "annual", offer: "downsell", source }, false);
-    try {
-      const { url } = await startWhopDownsell(returnPath);
-      window.location.href = url;
-    } catch (err) {
-      setBusy(false);
-      setError(err instanceof ApiError ? err.message : "Couldn't start checkout. Try again.");
-    }
+    void navigate({
+      to: "/checkout",
+      search: {
+        plan: DOWNSELL.plan,
+        interval: "annual",
+        offer: "downsell",
+        returnPath,
+        source: `${source}_downsell`.slice(0, 40),
+      } as never,
+    });
   }
 
   return (
@@ -346,7 +379,7 @@ function ExitOffer({
       <div className="mt-3 text-center">
         <Gift className="mx-auto h-8 w-8" />
         <DialogPrimitive.Title className="mt-3 text-2xl font-semibold tracking-tight">
-          Wait! Unlock an Extra 5% Off.
+          Wait! Get 50% Off Your First Year.
         </DialogPrimitive.Title>
         <p className="mt-2 text-sm text-muted-foreground">
           Get 50% off your first year of Clonyfy and start cloning websites today.
@@ -357,27 +390,13 @@ function ExitOffer({
         <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
           Growth plan — special offer
         </p>
-        <p className="mt-3 text-sm">
-          <span className="font-semibold">{usd(DOWNSELL.firstYear)} billed today for the first year.</span>{" "}
-          <span className="text-muted-foreground">
-            Renews at {usd(DOWNSELL.renewal)}/year unless canceled.
-          </span>
+        <p className="mt-3 text-lg font-semibold leading-snug">
+          {usd(DOWNSELL.firstYear)} billed today for the first year.
         </p>
-        <ul className="mx-auto mt-4 inline-flex flex-col gap-2 text-left">
-          {["30 website clones per month", "Figma & code export", "API access"].map((f) => (
-            <li key={f} className="flex items-center gap-2 text-sm">
-              <Check className="h-4 w-4 shrink-0 text-emerald-500" />
-              {f}
-            </li>
-          ))}
-        </ul>
+        <p className="mt-1 text-sm text-muted-foreground">
+          Renews at {usd(DOWNSELL.renewal)} unless canceled.
+        </p>
       </div>
-
-      {error && (
-        <p role="alert" className="mt-4 rounded-xl border border-border p-3 text-sm text-destructive">
-          {error}
-        </p>
-      )}
 
       <button
         type="button"

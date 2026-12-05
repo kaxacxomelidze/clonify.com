@@ -41,7 +41,7 @@ import {
   whopPlanId, planFromWhopPlanId, whopUnavailableReason, whopConfigured, createWhopCheckout,
   retrieveWhopMembership, cancelWhopMembership, whopManageUrl, verifyWhopWebhook,
   listRecentWhopPayments, retrieveWhopPayment, cleanWhopAffiliateCode, WHOP_AFFILIATE_WINDOW_MS, lookupWhopUser,
-  whopAddonPlanId, whopDownsellPlanId, ADDON_CLONE_CREDITS,
+  whopAddonPlanId, whopDownsellPlanId, whopAddonBundlePlanId, whopDownsellPromoCode, ADDON_CLONE_CREDITS,
   whopPlanIdOf, whopMembershipIdOf, whopEmailOf, whopUserIdOf, whopPeriodEndOf,
 } from './lib/whop.js';
 
@@ -327,11 +327,16 @@ const SERVERLESS_MAX_PAGES = Math.max(1, parseInt(process.env.CLONYFY_SERVERLESS
 const FULL_SITE_MAX_PAGES = Math.max(500, parseInt(process.env.CLONYFY_FULL_SITE_MAX_PAGES || '10000', 10) || 10000);
 const FULL_SITE_DEPTH = Math.max(50, parseInt(process.env.CLONYFY_FULL_SITE_DEPTH || '256', 10) || 256);
 const SERVERLESS_FULL_SITE_MAX_PAGES = Math.max(1, parseInt(process.env.CLONYFY_SERVERLESS_FULL_SITE_MAX_PAGES || String(SERVERLESS_MAX_PAGES), 10) || SERVERLESS_MAX_PAGES);
+// Whole dollars (no x.99). Yearly = 45% off rounded up to a whole monthly figure, x12.
+// Must match frontend lib/pricing.ts and the Whop plans in WHOP_PLAN_* (.env.production).
 const PLAN_PRICES = {
-  starter:    { monthly: 17.99, annual: 118.73 },
-  growth:     { monthly: 26.99, annual: 178.13 },
-  unlimited:  { monthly: 79.99, annual: 527.93 },
+  starter:    { monthly: 18, annual: 120 },
+  growth:     { monthly: 27, annual: 180 },
+  unlimited:  { monthly: 80, annual: 528 },
 };
+/** Exit offer: Growth yearly at 50% off the first year (Whop promo code), then the yearly price. */
+const DOWNSELL_FIRST_YEAR = PLAN_PRICES.growth.annual / 2;
+const ADDON_PRICE = 20;
 const PLAN_LABELS = {
   free: 'Free',
   starter: 'Starter',
@@ -737,8 +742,17 @@ async function handleWhopPaymentSucceeded(data) {
     || (!!membershipId && await hasPaidWhopPayment(user.id, membershipId));
   // Keep "Downsell" on the first payment's note: it marks the one-time offer as used and
   // feeds the admin stats (renewals at the standard price don't carry it).
-  const offerNote = !renewal && whopPlan && whopPlan === whopDownsellPlanId() ? 'Downsell (Growth, 50% first year) · ' : '';
-  const note = `${offerNote}${membershipId ? `Whop membership ${membershipId}` : ''}`.replace(/ · $/, '');
+  const promoUsed = String(data.promo_code?.code || data.promo_code_code || '').toLowerCase();
+  const isDownsell = !renewal && (
+    (whopPlan && whopPlan === whopDownsellPlanId())
+    || data.metadata?.offer === 'downsell'
+    || (!!whopDownsellPromoCode() && promoUsed === whopDownsellPromoCode().toLowerCase())
+  );
+  const offerNote = isDownsell ? 'Downsell (Growth, 50% first year) · ' : '';
+  // Plan + add-on in one payment: the first payment also carries the +15 clones.
+  const bundledAddon = !renewal && !!mappedPlan.addon;
+  const addonNote = bundledAddon ? `Add-on: +${ADDON_CLONE_CREDITS} clones · ` : '';
+  const note = `${offerNote}${addonNote}${membershipId ? `Whop membership ${membershipId}` : ''}`.replace(/ · $/, '');
   // First payment of a checkout: complete that checkout's row instead of adding a second one.
   const checkoutRow = data.checkout_configuration_id ? await getPaymentByTxId(data.checkout_configuration_id) : null;
   if (existing) {
@@ -773,13 +787,20 @@ async function handleWhopPaymentSucceeded(data) {
     }
     await applyWhopMembership(m, { userId: user.id, fallbackPlan: plan, fallbackInterval: interval });
   }
+  if (bundledAddon) {
+    // Re-read right before adding so credits spent by a clone a moment ago aren't overwritten.
+    const current = await getUserById(user.id);
+    await updateUser(user.id, { clone_credits: Math.max(0, Number(current?.clone_credits) || 0) + ADDON_CLONE_CREDITS });
+    _invalidateUserSessions(user.id);
+    audit(user.id, user.name, 'whop_addon_clones', `payment=${data.id} credits=+${ADDON_CLONE_CREDITS} (bundled with ${plan})`, null);
+  }
   audit(user.id, user.name, 'whop_payment_succeeded', `payment=${data.id} amount=${amount}`, null);
   const fresh = await getUserById(user.id).catch(() => null);
   void trackServerEvent(renewal ? 'subscription_renewed' : 'purchase_completed', {
     user: fresh || user, insertId: data.id,
     props: {
       product: 'plan', plan, interval, amount, currency: whopCurrency(data), source: 'whop',
-      offer: whopPlan && whopPlan === whopDownsellPlanId() ? 'downsell' : 'standard',
+      offer: isDownsell ? 'downsell' : 'standard', addon: bundledAddon,
     },
   });
   if (!renewal) mixpanelProfile(fresh || user);
@@ -7868,8 +7889,9 @@ async function handleRequest(req, res) {
     const rows = await getFunnelCounts(since).catch(() => []);
     // The client's funnel, in order. Older event names count toward their new step.
     const order = [
-      'landing_view', 'signup_view', 'signup_completed', 'onboarding_started', 'onboarding_completed',
-      'paywall_viewed', 'purchase_view', 'checkout_started', 'purchase_completed',
+      'landing_view', 'signup_view', 'signup_completed', 'onboarding_started',
+      'onboarding_question_1', 'onboarding_question_2', 'onboarding_question_3', 'onboarding_completed',
+      'paywall_viewed', 'downsell_viewed', 'purchase_view', 'checkout_started', 'purchase_completed',
     ];
     const LEGACY = { onboarding: 'onboarding_started', paywall_view: 'paywall_viewed' };
     const byName = {};
@@ -8092,7 +8114,8 @@ async function handleRequest(req, res) {
     // are server-side only (sign-up, Whop webhooks) so they can't be faked or double counted.
     const ALLOWED = new Set([
       'landing_view', 'signup_view', 'onboarding_started', 'onboarding_completed',
-      'paywall_viewed', 'checkout_started', 'purchase_view',
+      'paywall_viewed', 'checkout_started', 'purchase_view', 'downsell_viewed',
+      'onboarding_question_1', 'onboarding_question_2', 'onboarding_question_3',
       // older names, still accepted so history keeps reading
       'onboarding', 'paywall_view',
     ]);
@@ -8128,7 +8151,8 @@ async function handleRequest(req, res) {
       email_enabled: !!getMailSettings().smtp_host,
       mixpanel_token: String(process.env.MIXPANEL_TOKEN || '').trim(),
       // The hard paywall's exit offer shows only when its Whop plan can actually be bought.
-      downsell_enabled: !!whopDownsellPlanId() && !whopUnavailableReason(),
+      downsell_enabled: !!whopDownsellPromoCode() && !!whopPlanId('growth', 'annual') && !whopUnavailableReason(),
+      addon_bundle_enabled: !whopUnavailableReason() && ['starter', 'growth'].every((p) => whopAddonBundlePlanId(p, 'monthly') && whopAddonBundlePlanId(p, 'annual')),
     });
   }
 
@@ -8927,7 +8951,21 @@ async function handleRequest(req, res) {
     const body = await readJsonBody(req).catch(() => ({}));
     const plan = normalizePlan(body.plan);
     if (!isPaidPlan(plan)) return json(res, { error: 'Invalid plan.' }, 400);
-    const bi = body.interval === 'annual' || body.interval === 'yearly' ? 'annual' : 'monthly';
+    const downsell = body.offer === 'downsell';
+    const bi = downsell || body.interval === 'annual' || body.interval === 'yearly' ? 'annual' : 'monthly';
+    // +15 clones paid together with the plan (one payment). Pro is unlimited: never bundled.
+    const withAddon = !!body.addon && !downsell && plan !== 'unlimited';
+    if (downsell) {
+      if (plan !== 'growth') return json(res, { error: 'This offer is for the Growth plan.' }, 400);
+      if (!whopDownsellPromoCode()) return json(res, { error: 'This offer isn’t available right now.', code: 'downsell_unavailable' }, 503);
+      const pastPayments = await getPaymentsByUser(user.id).catch(() => []);
+      if (pastPayments.some((p) => p.status === 'confirmed' && /downsell/i.test(String(p.note || '')))) {
+        return json(res, { error: 'This offer has already been used on your account.', code: 'downsell_used' }, 409);
+      }
+    }
+    if (withAddon && !whopAddonBundlePlanId(plan, bi)) {
+      return json(res, { error: 'The clone add-on isn’t available right now. Remove it to continue.', code: 'addon_unavailable' }, 503);
+    }
     if (isPaidPlan(user.plan)) {
       const current = normalizePlan(user.plan);
       if (plan === current) return json(res, { error: `You already have the ${getPlanLabel(current)} plan.`, code: 'already_on_plan' }, 409);
@@ -8949,8 +8987,11 @@ async function handleRequest(req, res) {
     let checkout;
     try {
       checkout = await createWhopCheckout({
-        planId: whopPlanId(plan, bi),
-        metadata: { userId: user.id, plan, interval: bi, email: user.email },
+        planId: withAddon ? whopAddonBundlePlanId(plan, bi) : whopPlanId(plan, bi),
+        metadata: {
+          userId: user.id, plan, interval: bi, email: user.email,
+          ...(withAddon ? { addon: 'clones15' } : {}), ...(downsell ? { offer: 'downsell' } : {}),
+        },
         redirectUrl: postPaymentUrl(appUrl, body.returnPath, '/dashboard/billing?whop=success'),
         affiliateCode,
       });
@@ -8965,12 +9006,17 @@ async function handleRequest(req, res) {
     // Pending row keyed by the checkout id: the webhook uses it to find who paid.
     await insertPayment({
       id: randomUUID(), userId: user.id, userName: user.name, userEmail: user.email,
-      plan, amount: PLAN_PRICES[plan]?.[bi] || 0, currency: 'USD', method: 'whop',
-      txId: checkout.id, note: 'Whop checkout started', promoCode: null, discountPercent: 0,
+      plan,
+      amount: (downsell ? DOWNSELL_FIRST_YEAR : PLAN_PRICES[plan]?.[bi] || 0) + (withAddon ? ADDON_PRICE : 0),
+      currency: 'USD', method: 'whop', txId: checkout.id,
+      note: downsell ? 'Downsell checkout started (Growth, 50% first year)'
+        : withAddon ? `Whop checkout started + add-on (+${ADDON_CLONE_CREDITS} clones)` : 'Whop checkout started',
+      promoCode: downsell ? whopDownsellPromoCode() : null, discountPercent: downsell ? 50 : 0,
       interval: bi, status: 'pending', submittedAt: new Date().toISOString(),
     }).catch((err) => console.error('[whop checkout] pending payment insert failed:', err.message));
-    audit(user.id, user.name, 'whop_checkout_created', `plan=${plan} interval=${bi} checkout=${checkout.id}${checkout.affiliateCode ? ` affiliate=${checkout.affiliateCode}` : ''}`, ip);
-    return json(res, { url: checkout.url, checkoutId: checkout.id });
+    audit(user.id, user.name, 'whop_checkout_created', `plan=${plan} interval=${bi}${withAddon ? ' addon=clones15' : ''}${downsell ? ' offer=downsell' : ''} checkout=${checkout.id}${checkout.affiliateCode ? ` affiliate=${checkout.affiliateCode}` : ''}`, ip);
+    const promoUrl = downsell ? `${checkout.url}${checkout.url.includes('?') ? '&' : '?'}promoCode=${encodeURIComponent(whopDownsellPromoCode())}` : checkout.url;
+    return json(res, { url: promoUrl, checkoutId: checkout.id, ...(downsell ? { promoCode: whopDownsellPromoCode() } : {}) });
   }
 
   // POST /api/payments/whop/addon — one-time "Extra Website Clones" add-on (+15 for $20).
@@ -9052,7 +9098,7 @@ async function handleRequest(req, res) {
     }
     await insertPayment({
       id: randomUUID(), userId: user.id, userName: user.name, userEmail: user.email,
-      plan: 'growth', amount: 161.94, currency: 'USD', method: 'whop',
+      plan: 'growth', amount: DOWNSELL_FIRST_YEAR, currency: 'USD', method: 'whop',
       txId: checkout.id, note: 'Downsell checkout started (Growth, 50% first year)', promoCode: null, discountPercent: 50,
       interval: 'annual', status: 'pending', submittedAt: new Date().toISOString(),
     }).catch((err) => console.error('[whop downsell] pending payment insert failed:', err.message));

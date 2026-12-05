@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { ArrowLeft, Loader2, Lock, Plus } from "lucide-react";
+import { ArrowLeft, Check, Layers, Lock, Plus } from "lucide-react";
 import { BrandMark } from "@/components/site/brand";
 import { PLAN_RANK, PLANS } from "@/components/dashboard/data";
 import { PlanFeatureList } from "@/components/pricing/plan-feature-list";
-import { ADDON, annualPerMonth, annualTotal, usd } from "@/lib/pricing";
+import { ADDON, DOWNSELL, annualPerMonth, annualTotal, usd } from "@/lib/pricing";
 import { useAuth } from "@/hooks/use-auth";
-import { ApiError, startWhopAddon, startWhopCheckout, track } from "@/lib/api";
+import { ApiError, getPublicConfig, startWhopCheckout, track } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
 const TITLE = "Configure your plan — Clonyfy";
@@ -33,6 +33,7 @@ export const Route = createFileRoute("/checkout")({
     status?: string | undefined;
     returnPath?: string | undefined;
     source?: string | undefined;
+    offer?: "downsell" | undefined;
   } => ({
     plan: PLAN_KEYS.includes(search["plan"] as PlanKey) ? (search["plan"] as PlanKey) : undefined,
     interval: search["interval"] === "annual" ? "annual" : undefined,
@@ -42,6 +43,7 @@ export const Route = createFileRoute("/checkout")({
       typeof search["source"] === "string" && /^[\w-]{1,40}$/.test(search["source"])
         ? search["source"]
         : undefined,
+    offer: search["offer"] === "downsell" ? "downsell" : undefined,
   }),
   component: CheckoutPage,
 });
@@ -134,7 +136,10 @@ function CheckoutPage() {
     status,
     returnPath,
     source,
+    offer,
   } = Route.useSearch();
+  /** The exit offer: Growth yearly with 50% off the first year, nothing else to choose. */
+  const downsell = offer === "downsell";
   const navigate = useNavigate();
   const { user, loading, isAuthenticated } = useAuth();
   const userRank = PLAN_RANK[String(user?.plan || "free").toLowerCase()] ?? 0;
@@ -144,27 +149,24 @@ function CheckoutPage() {
     [userRank],
   );
   const [selected, setSelected] = useState<PlanKey | null>(null);
-  const [interval, setBillingInterval] = useState<Interval>(requestedInterval ?? "monthly");
+  const [interval, setBillingInterval] = useState<Interval>(
+    downsell ? "annual" : (requestedInterval ?? "monthly"),
+  );
+  /** The +15 clones add-on, paid in the same payment as the plan (one charge, one screen). */
+  const [withAddon, setWithAddon] = useState(false);
+  const [addonAvailable, setAddonAvailable] = useState(false);
   const [checkoutUrl, setCheckoutUrl] = useState("");
   const [error, setError] = useState("");
   const [mounting, setMounting] = useState(false);
-  const [addonBusy, setAddonBusy] = useState(false);
-  const [addonError, setAddonError] = useState("");
   const mountRef = useRef<HTMLDivElement>(null);
 
-  async function buyAddon() {
-    setAddonError("");
-    setAddonBusy(true);
-    try {
-      const { url } = await startWhopAddon();
-      window.location.href = url;
-    } catch (err) {
-      setAddonBusy(false);
-      setAddonError(
-        err instanceof ApiError ? err.message : "Couldn't start the add-on checkout. Try again.",
-      );
-    }
-  }
+  useEffect(() => {
+    let alive = true;
+    void getPublicConfig().then((c) => alive && setAddonAvailable(!!c.addon_bundle_enabled));
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!loading && !isAuthenticated) void navigate({ to: "/login" });
@@ -178,11 +180,14 @@ function CheckoutPage() {
   useEffect(() => {
     if (loading || !user) return;
     setSelected((current) => {
+      if (downsell) return buyable.includes(DOWNSELL.plan) ? DOWNSELL.plan : null;
       if (current && buyable.includes(current)) return current;
       if (requestedPlan && buyable.includes(requestedPlan)) return requestedPlan;
       return buyable[0] ?? null;
     });
-  }, [loading, user, buyable, requestedPlan]);
+  }, [loading, user, buyable, requestedPlan, downsell]);
+  /** Chosen on the previous screen (paywall, landing, billing): no switching plans here. */
+  const planLocked = downsell || !!requestedPlan;
 
   /** After payment: back to where the user was (e.g. their clone), else Billing. */
   const goPaid = useMemo(
@@ -219,18 +224,33 @@ function CheckoutPage() {
     target.innerHTML = "";
     void (async () => {
       try {
-        const res = await startWhopCheckout(selected, interval, returnPath);
+        const res = await startWhopCheckout(selected, interval, returnPath, {
+          addon: withAddon && !downsell,
+          offer: downsell ? "downsell" : undefined,
+        });
         if (cancelled) return;
         setCheckoutUrl(res.url);
-        track("checkout_started", { plan: selected, interval, source: source || "checkout" }, false);
+        track(
+          "checkout_started",
+          {
+            plan: selected,
+            interval,
+            addon: withAddon && !downsell,
+            offer: downsell ? "downsell" : "standard",
+            source: source || "checkout",
+          },
+          false,
+        );
         if (!res.checkoutId) throw new Error("no embedded checkout");
         const WhopElements = await loadWhopElements();
         if (cancelled) return;
         const checkoutGroup = WhopElements().checkout.create({
           checkoutConfiguration: res.checkoutId,
+          // The exit offer's 50% code is already applied on the first price the buyer sees.
+          ...(res.promoCode ? { promoCode: res.promoCode } : {}),
           returnUrl: `${window.location.origin}/checkout?plan=${selected}&interval=${interval}${
-            returnPath ? `&returnPath=${encodeURIComponent(returnPath)}` : ""
-          }`,
+            downsell ? "&offer=downsell" : ""
+          }${returnPath ? `&returnPath=${encodeURIComponent(returnPath)}` : ""}`,
           appearance: {
             theme: { appearance: "dark", accentColor: "gray", grayColor: "gray" },
             variables: { "--radius": "10px" },
@@ -266,15 +286,20 @@ function CheckoutPage() {
       element?.destroy?.();
       group?.destroy?.();
     };
-  }, [selected, interval, user?.email, returnPath, source, goPaid]);
+  }, [selected, interval, withAddon, downsell, user?.email, returnPath, source, goPaid]);
 
   const plan = PLANS.find((p) => p.key === selected) ?? PLANS[0]!;
   const monthly = plan.monthly;
   const yearly = interval === "annual";
-  const price = (yearly ? annualTotal(monthly) : monthly).toFixed(2);
-  const saving = (monthly * 12 - annualTotal(monthly)).toFixed(2);
+  const regular = yearly ? annualTotal(monthly) : monthly;
+  /** What the plan costs today: the exit offer halves the first year. */
+  const planToday = downsell ? DOWNSELL.firstYear : regular;
+  const saving = monthly * 12 - annualTotal(monthly);
   /** Pro is unlimited: no plan to buy and no use for extra clones. */
   const onTopPlan = !selected && !loading && !!user;
+  const addonShown = addonAvailable && !downsell && !onTopPlan && selected !== "unlimited";
+  const addonOn = addonShown && withAddon;
+  const totalToday = planToday + (addonOn ? ADDON.price : 0);
   const goBack = () =>
     window.history.length > 1 ? window.history.back() : void navigate({ to: "/dashboard/billing" });
 
@@ -306,158 +331,228 @@ function CheckoutPage() {
             <>
               <p className="mt-10 text-[15px] text-muted-foreground">
                 Subscribe to Clonyfy {plan.name}
+                {downsell && (
+                  <span className="ml-2 rounded-full bg-emerald-500 px-2 py-0.5 text-[11px] font-semibold text-black">
+                    50% off your first year
+                  </span>
+                )}
               </p>
               {/* Yearly is shown as the monthly price with the 45% reduction. */}
               <div className="mt-1 flex items-end gap-2">
-                {yearly && (
-                  <s className="pb-1 text-lg leading-none text-muted-foreground">
-                    {usd(monthly)}
-                  </s>
+                {downsell ? (
+                  <>
+                    <s className="pb-1 text-lg leading-none text-muted-foreground">
+                      {usd(DOWNSELL.renewal)}
+                    </s>
+                    <span className="text-[2.5rem] font-semibold leading-none tracking-tight">
+                      {usd(DOWNSELL.firstYear)}
+                    </span>
+                    <span className="pb-1 text-sm leading-tight text-muted-foreground">
+                      first
+                      <br />
+                      year
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    {yearly && (
+                      <s className="pb-1 text-lg leading-none text-muted-foreground">
+                        {usd(monthly)}
+                      </s>
+                    )}
+                    <span className="text-[2.5rem] font-semibold leading-none tracking-tight">
+                      {usd(yearly ? annualPerMonth(monthly) : monthly)}
+                    </span>
+                    <span className="pb-1 text-sm leading-tight text-muted-foreground">
+                      per
+                      <br />
+                      month
+                    </span>
+                  </>
                 )}
-                <span className="text-[2.5rem] font-semibold leading-none tracking-tight">
-                  {usd(yearly ? annualPerMonth(monthly) : monthly)}
-                </span>
-                <span className="pb-1 text-sm leading-tight text-muted-foreground">
-                  per
-                  <br />
-                  month
-                </span>
               </div>
               <p className="mt-2 text-sm text-muted-foreground">
-                {yearly
-                  ? `${usd(annualTotal(monthly))} billed yearly · you save ${saving} a year`
-                  : "Billed monthly · cancel anytime"}
+                {downsell
+                  ? `${usd(DOWNSELL.firstYear)} billed today for the first year. Renews at ${usd(DOWNSELL.renewal)} unless canceled.`
+                  : yearly
+                    ? `${usd(annualTotal(monthly))} billed yearly · you save ${usd(saving)} a year`
+                    : "Billed monthly · cancel anytime"}
               </p>
             </>
           )}
 
-          <div
-            role="radiogroup"
-            aria-label="Billing period"
-            className="mt-6 inline-grid grid-cols-2 gap-1 rounded-xl border border-border p-1"
-          >
-            {(["monthly", "annual"] as const).map((value) => (
-              <button
-                key={value}
-                type="button"
-                role="radio"
-                aria-checked={interval === value}
-                onClick={() => {
-                  setError("");
-                  setBillingInterval(value);
-                }}
-                className={cn(
-                  "rounded-lg px-4 py-1.5 text-sm transition-colors",
-                  interval === value
-                    ? "bg-foreground font-medium text-background"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                {value === "monthly" ? "Monthly" : "Yearly −45%"}
-              </button>
-            ))}
-          </div>
-
-          <div
-            role="radiogroup"
-            aria-label="Plan"
-            className="mt-3 grid grid-cols-3 gap-1 rounded-xl border border-border p-1"
-          >
-            {PLANS.map((p) => {
-              const key = p.key as PlanKey;
-              const rank = PLAN_RANK[key] ?? 0;
-              const locked = rank <= userRank;
-              const active = key === selected;
-              return (
+          {!downsell && !onTopPlan && (
+            <div
+              role="radiogroup"
+              aria-label="Billing period"
+              className="mt-6 inline-grid grid-cols-2 gap-1 rounded-xl border border-border p-1"
+            >
+              {(["monthly", "annual"] as const).map((value) => (
                 <button
-                  key={key}
+                  key={value}
                   type="button"
                   role="radio"
-                  aria-checked={active}
-                  disabled={locked}
-                  title={
-                    locked
-                      ? rank === userRank
-                        ? "Your current plan"
-                        : "Included in your plan"
-                      : undefined
-                  }
+                  aria-checked={interval === value}
                   onClick={() => {
                     setError("");
-                    setSelected(key);
+                    setBillingInterval(value);
                   }}
                   className={cn(
-                    "rounded-lg px-2 py-2 text-sm transition-colors",
-                    active
+                    "rounded-lg px-4 py-1.5 text-sm transition-colors",
+                    interval === value
                       ? "bg-foreground font-medium text-background"
                       : "text-muted-foreground hover:text-foreground",
-                    locked &&
-                      "cursor-not-allowed line-through opacity-40 hover:text-muted-foreground",
                   )}
                 >
-                  {p.name}
+                  {value === "monthly" ? "Monthly" : "Yearly −45%"}
                 </button>
-              );
-            })}
-          </div>
-
-          {!onTopPlan && (
-            <PlanFeatureList features={plan.featureRows} className="mt-8 space-y-3" />
+              ))}
+            </div>
           )}
 
-          {/* Add-on: a one-time top-up bought as its own checkout (not for unlimited Pro). */}
-          {!onTopPlan && String(user?.plan || "").toLowerCase() !== "unlimited" && (
-            <div className="mt-8 rounded-xl border border-border p-4">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <p className="text-sm font-medium">Add-On: Extra Website Clones</p>
-                <p className="mt-0.5 text-xs text-muted-foreground">
-                  +{ADDON.clones} websites for {usd(ADDON.price)} (instant access).
-                </p>
-              </div>
-              <Plus className="h-4 w-4 shrink-0 text-muted-foreground" />
+          {!planLocked && (
+            <div
+              role="radiogroup"
+              aria-label="Plan"
+              className="mt-3 grid grid-cols-3 gap-1 rounded-xl border border-border p-1"
+            >
+              {PLANS.map((p) => {
+                const key = p.key as PlanKey;
+                const rank = PLAN_RANK[key] ?? 0;
+                const locked = rank <= userRank;
+                const active = key === selected;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    disabled={locked}
+                    title={
+                      locked
+                        ? rank === userRank
+                          ? "Your current plan"
+                          : "Included in your plan"
+                        : undefined
+                    }
+                    onClick={() => {
+                      setError("");
+                      setSelected(key);
+                    }}
+                    className={cn(
+                      "rounded-lg px-2 py-2 text-sm transition-colors",
+                      active
+                        ? "bg-foreground font-medium text-background"
+                        : "text-muted-foreground hover:text-foreground",
+                      locked &&
+                        "cursor-not-allowed line-through opacity-40 hover:text-muted-foreground",
+                    )}
+                  >
+                    {p.name}
+                  </button>
+                );
+              })}
             </div>
+          )}
+
+          {!onTopPlan && <PlanFeatureList features={plan.featureRows} className="mt-8 space-y-3" />}
+
+          {/* Add-on: +15 clones for $20, added to this same payment (not a separate checkout). */}
+          {addonShown && (
             <button
               type="button"
-              onClick={buyAddon}
-              disabled={addonBusy}
-              className="mt-3 inline-flex h-9 w-full items-center justify-center gap-2 rounded-lg border border-border text-sm font-medium transition-colors hover:bg-accent disabled:opacity-60"
+              role="switch"
+              aria-checked={addonOn}
+              onClick={() => {
+                setError("");
+                setWithAddon((v) => !v);
+              }}
+              className={cn(
+                "group mt-8 flex w-full items-center gap-4 rounded-2xl border p-4 text-left transition-all",
+                addonOn
+                  ? "border-emerald-500/70 bg-emerald-500/10 shadow-[0_0_0_1px_rgba(16,185,129,0.35)]"
+                  : "border-border bg-gradient-to-br from-accent/40 to-transparent hover:border-foreground/40",
+              )}
             >
-              {addonBusy && <Loader2 className="h-4 w-4 animate-spin" />}
-              Add {ADDON.clones} clones — {usd(ADDON.price)}
+              <span
+                className={cn(
+                  "grid h-12 w-12 shrink-0 place-items-center rounded-xl",
+                  addonOn ? "bg-emerald-500 text-black" : "bg-foreground text-background",
+                )}
+              >
+                <Layers className="h-6 w-6" />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-lg font-semibold leading-tight tracking-tight">
+                  +{ADDON.clones} Extra Website Clones
+                </span>
+                <span className="mt-1 block text-sm text-muted-foreground">
+                  {usd(ADDON.price)} one-time · instant access
+                </span>
+              </span>
+              <span
+                className={cn(
+                  "inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-sm font-semibold transition-colors",
+                  addonOn
+                    ? "bg-emerald-500 text-black"
+                    : "border border-border text-foreground group-hover:bg-accent",
+                )}
+              >
+                {addonOn ? (
+                  <>
+                    <Check className="h-4 w-4" /> Added
+                  </>
+                ) : (
+                  <>
+                    <Plus className="h-4 w-4" /> Add
+                  </>
+                )}
+              </span>
             </button>
-            {addonError && (
-              <p role="alert" className="mt-2 text-xs text-destructive">
-                {addonError}
-              </p>
-            )}
-            </div>
           )}
 
           {!onTopPlan && (
-          <dl className="mt-8 space-y-3 border-t border-border pt-6 text-sm">
-            <div className="flex justify-between gap-4">
-              <dt>
-                Clonyfy {plan.name}
-                <span className="block text-xs text-muted-foreground">
-                  {yearly ? "Billed yearly" : "Billed monthly"}
-                </span>
-              </dt>
-              <dd>${price}</dd>
-            </div>
-            <div className="flex justify-between gap-4 border-t border-border pt-3">
-              <dt className="text-muted-foreground">Subtotal</dt>
-              <dd>${price}</dd>
-            </div>
-            <div className="flex justify-between gap-4">
-              <dt className="text-muted-foreground">Tax</dt>
-              <dd className="text-muted-foreground">Calculated at payment</dd>
-            </div>
-            <div className="flex justify-between gap-4 border-t border-border pt-3 font-medium">
-              <dt>Total due today</dt>
-              <dd>${price} + tax</dd>
-            </div>
-          </dl>
+            <dl className="mt-8 space-y-3 border-t border-border pt-6 text-sm">
+              <div className="flex justify-between gap-4">
+                <dt>
+                  Clonyfy {plan.name}
+                  <span className="block text-xs text-muted-foreground">
+                    {downsell
+                      ? `First year, 50% off · then ${usd(DOWNSELL.renewal)}/year`
+                      : yearly
+                        ? "Billed yearly"
+                        : "Billed monthly"}
+                  </span>
+                </dt>
+                <dd className="text-right">
+                  {downsell && (
+                    <s className="mr-1.5 text-muted-foreground">{usd(DOWNSELL.renewal)}</s>
+                  )}
+                  {usd(planToday)}
+                </dd>
+              </div>
+              {addonOn && (
+                <div className="flex justify-between gap-4">
+                  <dt>
+                    +{ADDON.clones} Extra Website Clones
+                    <span className="block text-xs text-muted-foreground">One-time</span>
+                  </dt>
+                  <dd>{usd(ADDON.price)}</dd>
+                </div>
+              )}
+              <div className="flex justify-between gap-4 border-t border-border pt-3">
+                <dt className="text-muted-foreground">Subtotal</dt>
+                <dd>{usd(totalToday)}</dd>
+              </div>
+              <div className="flex justify-between gap-4">
+                <dt className="text-muted-foreground">Tax</dt>
+                <dd className="text-muted-foreground">Calculated at payment</dd>
+              </div>
+              <div className="flex justify-between gap-4 border-t border-border pt-3 font-medium">
+                <dt>Total due today</dt>
+                <dd>{usd(totalToday)} + tax</dd>
+              </div>
+            </dl>
           )}
         </div>
       </section>
@@ -508,7 +603,8 @@ function CheckoutPage() {
           <p className="mt-6 flex items-start gap-2 text-xs leading-relaxed text-muted-foreground">
             <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0" />
             <span>
-              Renews {yearly ? "yearly" : "monthly"} until canceled. Cancel anytime in{" "}
+              Renews {yearly ? "yearly" : "monthly"} at {usd(regular)} until canceled. Cancel
+              anytime in{" "}
               <Link to="/dashboard/billing" className="underline underline-offset-2">
                 Billing
               </Link>

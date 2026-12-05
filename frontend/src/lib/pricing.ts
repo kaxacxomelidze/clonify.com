@@ -23,7 +23,7 @@ export const PRICING_PLANS: PricingPlan[] = [
   {
     key: "starter",
     name: "Starter",
-    monthly: 17.99,
+    monthly: 18,
     popular: false,
     features: [
       yes("10 Website Clones / Month"),
@@ -40,7 +40,7 @@ export const PRICING_PLANS: PricingPlan[] = [
   {
     key: "growth",
     name: "Growth",
-    monthly: 26.99,
+    monthly: 27,
     popular: true,
     features: [
       yes("30 Website Clones / Month"),
@@ -58,7 +58,7 @@ export const PRICING_PLANS: PricingPlan[] = [
   {
     key: "unlimited",
     name: "Pro",
-    monthly: 79.99,
+    monthly: 80,
     popular: false,
     features: [yes("Everything in Starter + Growth"), yes("Unlimited Website Clones")],
   },
@@ -67,20 +67,23 @@ export const PRICING_PLANS: PricingPlan[] = [
 /** Yearly billing: 45% off, every year (the annual plans renew at the same price). */
 export const ANNUAL_DISCOUNT = 0.45;
 const ANNUAL_RATE = 1 - ANNUAL_DISCOUNT;
-const cents = (n: number) => Math.round(n * 100) / 100;
 
-/** Yearly price: 118.73 / 178.13 / 527.93. */
-export const annualTotal = (monthly: number) => cents(monthly * 12 * ANNUAL_RATE);
-/** The yearly price shown as a monthly figure: 9.89 / 14.84 / 43.99. */
-export const annualPerMonth = (monthly: number) => cents(monthly * ANNUAL_RATE);
+/**
+ * Whole-dollar prices only (no x.99): the yearly plan's monthly figure is rounded up,
+ * and the yearly total is exactly 12 of those: 10/15/44 a month, 120/180/528 a year.
+ */
+export const annualPerMonth = (monthly: number) => Math.ceil(monthly * ANNUAL_RATE);
+/** Yearly price: 120 / 180 / 528. Keep in sync with backend PLAN_PRICES and the Whop plans. */
+export const annualTotal = (monthly: number) => annualPerMonth(monthly) * 12;
 
 /** Checkout add-on: extra website clones, one-time, instant access. */
 export const ADDON = { clones: 15, price: 20 } as const;
 
-/** Exit offer on the hard paywall: Growth, 50% off the first year, then the yearly price. */
-export const DOWNSELL = { plan: "growth" as PlanKey, firstYear: 161.94, renewal: 178.13 } as const;
+/** Exit offer on the hard paywall: Growth yearly, 50% off the first year, then the yearly price. */
+export const DOWNSELL = { plan: "growth" as PlanKey, firstYear: 90, renewal: 180 } as const;
 
-export const usd = (n: number) => `$${n.toFixed(2)}`;
+/** "$18" for whole dollars, "$9.50" otherwise. */
+export const usd = (n: number) => (Number.isInteger(n) ? `$${n}` : `$${n.toFixed(2)}`);
 
 export function pricingPlan(key: string | null | undefined): PricingPlan | undefined {
   return PRICING_PLANS.find((p) => p.key === key);

@@ -17,6 +17,10 @@ import { CloneProgress } from "@/components/dashboard/clone-progress";
 import { VisualEditor } from "@/components/dashboard/visual-editor";
 import { EditorExportDialog } from "@/components/dashboard/editor-export";
 import { StepDots, StepRail } from "@/components/onboarding/step-rail";
+import {
+  OnboardingQuestions,
+  onboardingQuestionsDone,
+} from "@/components/onboarding/onboarding-questions";
 import { useAuth } from "@/hooks/use-auth";
 import { useInteractivePreview } from "@/hooks/use-interactive-preview";
 import { useWhopReturn } from "@/hooks/use-whop-return";
@@ -119,6 +123,12 @@ function StartPage() {
   const [error, setError] = useState("");
   const [paywall, setPaywall] = useState<{ source: string; returnPath?: string } | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
+  /** The 3 personalization questions asked while the clone runs (answered or skipped). */
+  const [questionsDone, setQuestionsDone] = useState(() =>
+    typeof window === "undefined" ? false : onboardingQuestionsDone(),
+  );
+  /** The clone finished; the ready screen waits until the questions are done. */
+  const [cloneDone, setCloneDone] = useState(false);
   const initialized = useRef(false);
   const { src: previewSrc } = useInteractivePreview(outDir || undefined, step === "ready");
 
@@ -201,6 +211,7 @@ function StartPage() {
     setError("");
     setDomain(host);
     setOutDir("");
+    setCloneDone(false);
     setJobStatus("running");
     setProgress(3);
     setStep("generating");
@@ -252,7 +263,7 @@ function StartPage() {
           window.clearInterval(drift);
           const dir = job.outDir || outDir;
           writeSaved(dir ? { step: "ready", outDir: dir, domain } : null);
-          window.setTimeout(() => !cancelled && setStep("ready"), 700);
+          window.setTimeout(() => !cancelled && setCloneDone(true), 700);
         } else if (status === "error" || status === "needs_helper") {
           window.clearInterval(timer);
           window.clearInterval(drift);
@@ -277,6 +288,14 @@ function StartPage() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [step, jobId]);
+
+  // Show the result once the clone is done and the questions are answered or skipped.
+  useEffect(() => {
+    if (step === "generating" && cloneDone && questionsDone) {
+      setCloneDone(false);
+      setStep("ready");
+    }
+  }, [step, cloneDone, questionsDone]);
 
   function goCustomize() {
     if (!outDir) return;
@@ -391,7 +410,7 @@ function StartPage() {
                     autoFocus
                     autoCapitalize="none"
                     spellCheck={false}
-                    placeholder="https://stripe.com"
+                    placeholder="Yoursite.com"
                     aria-label="Website URL to clone"
                     className="min-w-0 flex-1 bg-transparent py-3 text-base outline-none placeholder:text-muted-foreground"
                   />
@@ -415,12 +434,21 @@ function StartPage() {
             <div className="@container">
               <div className="mb-6 text-center lg:text-left">
                 <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">
-                  Rebuilding {domain || "your website"}…
+                  {cloneDone ? "Your website is ready" : `Rebuilding ${domain || "your website"}…`}
                 </h1>
                 <p className="mt-2 text-sm text-muted-foreground">
-                  Capturing pages, assets and layout. This usually takes under a minute.
+                  {questionsDone
+                    ? "Capturing pages, assets and layout. This usually takes under a minute."
+                    : cloneDone
+                      ? "Answer the last question to see it."
+                      : "While we rebuild it, three quick questions to personalize your experience."}
                 </p>
               </div>
+              {!questionsDone && (
+                <div className="mx-auto mb-6 max-w-xl">
+                  <OnboardingQuestions onDone={() => setQuestionsDone(true)} />
+                </div>
+              )}
               <CloneProgress
                 domain={domain || "your website"}
                 progress={progress}

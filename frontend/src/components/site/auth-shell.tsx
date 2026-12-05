@@ -211,7 +211,9 @@ export function AuthShell({
         resetCaptcha();
       }
       setError(
-        err instanceof ApiError ? err.message : tr("That code is wrong or expired. Request a new one."),
+        err instanceof ApiError
+          ? err.message
+          : tr("That code is wrong or expired. Request a new one."),
       );
     } finally {
       setBusy(false);
@@ -258,9 +260,6 @@ export function AuthShell({
         <section className="auth-story" aria-label={tr("A better starting point")}>
           <AuthArt />
           <div className="auth-story-copy">
-            <span className="auth-story-kicker">
-              <span /> {tr("A better starting point")}
-            </span>
             <h2>
               {tr("Good ideas deserve")}
               <br />
@@ -312,14 +311,8 @@ export function AuthShell({
                   {error}
                 </p>
               ) : null}
-              {resendNote ? (
-                <p className="text-xs text-muted-foreground">{resendNote}</p>
-              ) : null}
-              <button
-                type="submit"
-                className="auth-submit"
-                disabled={busy || code.length < 6}
-              >
+              {resendNote ? <p className="text-xs text-muted-foreground">{resendNote}</p> : null}
+              <button type="submit" className="auth-submit" disabled={busy || code.length < 6}>
                 <span>{busy ? tr("Please wait…") : tr("Verify & continue")}</span>
                 <ArrowRight aria-hidden="true" />
               </button>
@@ -350,75 +343,75 @@ export function AuthShell({
             </form>
           ) : (
             <>
-          <p className="auth-subtitle">{subtitle}</p>
-          <div className="auth-socials">
-            <SocialButton
-              label="Google"
-              icon={<GoogleMark />}
-              onClick={() => {
-                window.location.href = googleAuthUrl();
-              }}
-            />
-            <SocialButton
-              label="GitHub"
-              icon={<GitHubMark />}
-              onClick={() => {
-                window.location.href = githubAuthUrl();
-              }}
-            />
-          </div>
-          <div className="auth-divider">
-            <span />
-            {tr("or continue with email")}
-            <span />
-          </div>
-          <form className="auth-form" onSubmit={onSubmit}>
-            {mode === "register" && (
-              <Field
-                name="name"
-                label={tr("Full name")}
-                placeholder={tr("Your name")}
-                icon={<UserRound />}
-                type="text"
-                autoComplete="name"
-              />
-            )}
-            <Field
-              name="email"
-              label={tr("Email address")}
-              placeholder={tr("you@example.com")}
-              icon={<AtSign />}
-              type="email"
-              autoComplete={mode === "login" ? "username" : "email"}
-            />
-            <Field
-              name="password"
-              label={tr("Password")}
-              placeholder="••••••••"
-              icon={<LockKeyhole />}
-              type="password"
-              autoComplete={mode === "login" ? "current-password" : "new-password"}
-            />
-            {mode === "login" ? (
-              <p className="text-right text-xs text-muted-foreground">
-                <Link to="/forgot-password" className="underline underline-offset-4">
-                  {tr("Forgot password?")}
-                </Link>
-              </p>
-            ) : null}
-            {captchaSitekey ? (
-              <Turnstile key={captchaKey} sitekey={captchaSitekey} onToken={setCaptchaToken} />
-            ) : null}
-            {error ? (
-              <p role="alert" className="text-sm text-destructive">
-                {error}
-              </p>
-            ) : null}
-            <button type="submit" className="auth-submit" disabled={busy}>
-              <span>{busy ? tr("Please wait…") : submitLabel}</span>
-              <ArrowRight aria-hidden="true" />
-            </button>
-          </form>
+              <p className="auth-subtitle">{subtitle}</p>
+              <div className="auth-socials">
+                <SocialButton
+                  label="Google"
+                  icon={<GoogleMark />}
+                  onClick={() => {
+                    window.location.href = googleAuthUrl();
+                  }}
+                />
+                <SocialButton
+                  label="GitHub"
+                  icon={<GitHubMark />}
+                  onClick={() => {
+                    window.location.href = githubAuthUrl();
+                  }}
+                />
+              </div>
+              <div className="auth-divider">
+                <span />
+                {tr("or continue with email")}
+                <span />
+              </div>
+              <form className="auth-form" onSubmit={onSubmit}>
+                {mode === "register" && (
+                  <Field
+                    name="name"
+                    label={tr("Full name")}
+                    placeholder={tr("Your name")}
+                    icon={<UserRound />}
+                    type="text"
+                    autoComplete="name"
+                  />
+                )}
+                <Field
+                  name="email"
+                  label={tr("Email address")}
+                  placeholder={tr("you@example.com")}
+                  icon={<AtSign />}
+                  type="email"
+                  autoComplete={mode === "login" ? "username" : "email"}
+                />
+                <Field
+                  name="password"
+                  label={tr("Password")}
+                  placeholder="••••••••"
+                  icon={<LockKeyhole />}
+                  type="password"
+                  autoComplete={mode === "login" ? "current-password" : "new-password"}
+                />
+                {mode === "login" ? (
+                  <p className="text-right text-xs text-muted-foreground">
+                    <Link to="/forgot-password" className="underline underline-offset-4">
+                      {tr("Forgot password?")}
+                    </Link>
+                  </p>
+                ) : null}
+                {captchaSitekey ? (
+                  <Turnstile key={captchaKey} sitekey={captchaSitekey} onToken={setCaptchaToken} />
+                ) : null}
+                {error ? (
+                  <p role="alert" className="text-sm text-destructive">
+                    {error}
+                  </p>
+                ) : null}
+                <button type="submit" className="auth-submit" disabled={busy}>
+                  <span>{busy ? tr("Please wait…") : submitLabel}</span>
+                  <ArrowRight aria-hidden="true" />
+                </button>
+              </form>
             </>
           )}
           <p className="auth-account-link">{footer}</p>
