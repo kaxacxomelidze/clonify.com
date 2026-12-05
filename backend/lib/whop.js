@@ -78,6 +78,21 @@ export function whopPlanId(plan, interval = 'monthly') {
 }
 
 /**
+ * The same plan with the +15 clones add-on bundled into the first payment: a Whop renewal
+ * plan whose initial_price ($20) is charged on top of the first renewal_price, then it renews
+ * at the plain price. Env: WHOP_PLAN_<PLAN>_<MONTHLY|ANNUAL>_ADDON. '' when not configured.
+ */
+export function whopAddonBundlePlanId(plan, interval = 'monthly') {
+  const names = PLAN_ENV[plan]?.[interval === 'annual' ? 'annual' : 'monthly'] || [];
+  return envFirst(names.map((name) => `${name}_ADDON`));
+}
+
+/** Whop promo code for the exit offer (50% off Growth yearly, first billing cycle only). */
+export function whopDownsellPromoCode() {
+  return String(process.env.WHOP_DOWNSELL_PROMO || '').trim();
+}
+
+/**
  * Retired plan ids that existing memberships may still renew on, as
  * "plan_x:starter,plan_y:growth:annual" (interval defaults to monthly).
  */
@@ -97,6 +112,7 @@ export function planFromWhopPlanId(whopPlan) {
   for (const [plan, intervals] of Object.entries(PLAN_ENV)) {
     for (const [interval, envNames] of Object.entries(intervals)) {
       if (envNames.some((name) => String(process.env[name] || '').trim() === id)) return { plan, interval };
+      if (envNames.some((name) => String(process.env[`${name}_ADDON`] || '').trim() === id)) return { plan, interval, addon: true };
     }
   }
   for (const [legacyId, plan, interval] of legacyWhopPlans()) {
@@ -162,6 +178,8 @@ export function cleanWhopAffiliateCode(value) {
  * An affiliate code Whop doesn't recognise is dropped rather than blocking the purchase.
  */
 export async function createWhopCheckout({ planId, metadata, redirectUrl, affiliateCode = '' }) {
+  // Whop copies checkout metadata to the payment and its webhooks; values must be strings.
+  metadata = Object.fromEntries(Object.entries(metadata || {}).filter(([, v]) => v != null).map(([k, v]) => [k, String(v)]));
   const body = {
     mode: 'payment',
     plan_id: planId,

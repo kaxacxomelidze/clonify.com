@@ -1308,11 +1308,35 @@ export function VisualEditor({
         const ed = editingRef.current;
         if (ed && ed.el.contains(e.target as Node)) return;
         e.stopPropagation();
-        const target = pickTarget(e.target);
+        let target = pickTarget(e.target);
         // Simple editor: one click on any text puts the cursor in it, ready to type.
-        if (uiModeRef.current === "simple" && target && !isLocked(target) && canEditText(target)) {
-          startEditing(target, { x: e.clientX, y: e.clientY });
-          return;
+        if (uiModeRef.current === "simple") {
+          // Cloned sites often lay invisible wrappers, overlays or animation layers over
+          // their text, so the click lands on an element with nothing to edit. Look through
+          // every layer under the pointer for the text the user actually sees there.
+          if (!target || isLocked(target) || !canEditText(target)) {
+            for (const node of doc.elementsFromPoint(e.clientX, e.clientY)) {
+              // (iframe elements aren't instances of this window's HTMLElement)
+              const hit = node as HTMLElement;
+              // Only text that is itself under the pointer: a container's first text
+              // elsewhere would edit something the user didn't click.
+              if (isLocked(hit) || !canEditText(hit)) continue;
+              const r = hit.getBoundingClientRect();
+              if (
+                e.clientX < r.left ||
+                e.clientX > r.right ||
+                e.clientY < r.top ||
+                e.clientY > r.bottom
+              )
+                continue;
+              target = hit;
+              break;
+            }
+          }
+          if (target && !isLocked(target) && canEditText(target)) {
+            startEditing(target, { x: e.clientX, y: e.clientY });
+            return;
+          }
         }
         if (
           target &&

@@ -35,8 +35,7 @@ function FeatureLabel({ text }: { text: string }) {
 
 export function Pricing() {
   const { t: tr, language, locale } = useSiteLanguage();
-  const amount = (value: number) =>
-    value.toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const amount = (value: number) => value.toLocaleString(locale, { maximumFractionDigits: 2 });
   const [yearly, setYearly] = useState(false);
   const signedIn = useSignedIn();
   const [selected, setSelected] = useState(1);
@@ -109,93 +108,93 @@ export function Pricing() {
           {PRICING_PLANS.map((p, i) => {
             const copy = CARD_COPY[p.key];
             return (
-            <article
-              ref={(el) => {
-                cards.current[i] = el;
-              }}
-              key={p.key}
-              className={`price-card ${active === i ? "is-lit" : ""}`}
-              onMouseEnter={() => setHovered(i)}
-              onFocusCapture={() => setFocused(i)}
-              onBlurCapture={(e) => {
-                if (!e.currentTarget.contains(e.relatedTarget)) setFocused(null);
-              }}
-              onClick={() => setSelected(i)}
-              data-plan={p.name}
-            >
-              <div className="plan-topline">
-                <span />
-                {p.popular && <span className="popular-label">{tr("Most popular")}</span>}
-              </div>
-              <h3>
-                <button
-                  type="button"
-                  aria-label={
-                    language === "fr" ? `Choisir l’offre ${p.name}` : `Select ${p.name} plan`
-                  }
-                  aria-pressed={selected === i}
-                  onClick={() => setSelected(i)}
-                >
-                  {p.name}
-                  <ArrowGlyph />
-                </button>
-              </h3>
-              <p className="plan-blurb">{tr(copy.blurb)}</p>
-              <div className="plan-price">
-                {yearly && (
-                  <s className="plan-price-was">
-                    {language === "en" && "$"}
-                    {amount(p.monthly)}
-                  </s>
-                )}
-                <span className="text-5xl">
-                  {language === "en" && "$"}
-                  {amount(yearly ? annualPerMonth(p.monthly) : p.monthly)}
-                </span>
-                <span>{language === "fr" ? "$US /mois" : "/mo"}</span>
-              </div>
-              <p className="billing-note">
-                {yearly
-                  ? language === "fr"
-                    ? `${amount(annualTotal(p.monthly))} $US facturés par an`
-                    : `${annualTotal(p.monthly).toFixed(2)} billed yearly`
-                  : tr(copy.note || "Billed monthly. Cancel anytime.")}
-              </p>
-              <Cta
-                size="md"
-                className="plan-cta"
-                variant={active === i ? "solid" : "ghost"}
-                href={`${signedIn ? "/checkout" : language === "fr" ? "/fr/register" : "/register"}?plan=${p.key}${yearly ? "&interval=annual" : ""}`}
+              <article
+                ref={(el) => {
+                  cards.current[i] = el;
+                }}
+                key={p.key}
+                className={`price-card ${active === i ? "is-lit" : ""}`}
+                onMouseEnter={() => setHovered(i)}
+                onFocusCapture={() => setFocused(i)}
+                onBlurCapture={(e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget)) setFocused(null);
+                }}
+                onClick={() => setSelected(i)}
+                data-plan={p.name}
               >
-                {tr(copy.action)}
-                <ArrowGlyph />
-              </Cta>
-              <ul>
-                {p.features.map((f) =>
-                  f.included ? (
-                    <li key={f.label}>
-                      <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                        <path d="m3 8 3 3 7-7" stroke="currentColor" strokeWidth="2" />
-                      </svg>
-                      <FeatureLabel text={tr(f.label)} />
-                    </li>
-                  ) : (
-                    <li key={f.label} className="plan-feature-excluded">
-                      <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                        <path
-                          d="M4.5 4.5l7 7M11.5 4.5l-7 7"
-                          stroke="currentColor"
-                          strokeWidth="2.4"
-                          strokeLinecap="round"
-                        />
-                      </svg>
-                      <span className="sr-only">{tr("Not included:")} </span>
-                      {tr(f.label)}
-                    </li>
-                  ),
-                )}
-              </ul>
-            </article>
+                <div className="plan-topline">
+                  <span />
+                  {p.popular && <span className="popular-label">{tr("Most popular")}</span>}
+                </div>
+                <h3>
+                  <button
+                    type="button"
+                    aria-label={
+                      language === "fr" ? `Choisir l’offre ${p.name}` : `Select ${p.name} plan`
+                    }
+                    aria-pressed={selected === i}
+                    onClick={() => setSelected(i)}
+                  >
+                    {p.name}
+                    <ArrowGlyph />
+                  </button>
+                </h3>
+                <p className="plan-blurb">{tr(copy.blurb)}</p>
+                <div className="plan-price">
+                  {yearly && (
+                    <s className="plan-price-was">
+                      {language === "en" && "$"}
+                      {amount(p.monthly)}
+                    </s>
+                  )}
+                  <span className="text-5xl">
+                    {language === "en" && "$"}
+                    {amount(yearly ? annualPerMonth(p.monthly) : p.monthly)}
+                  </span>
+                  <span>{language === "fr" ? "$US /mois" : "/mo"}</span>
+                </div>
+                <p className="billing-note">
+                  {yearly
+                    ? language === "fr"
+                      ? `${amount(annualTotal(p.monthly))} $US facturés par an`
+                      : `$${amount(annualTotal(p.monthly))} billed yearly`
+                    : tr(copy.note || "Billed monthly. Cancel anytime.")}
+                </p>
+                <Cta
+                  size="md"
+                  className="plan-cta"
+                  variant={active === i ? "solid" : "ghost"}
+                  href={`${signedIn ? "/checkout" : language === "fr" ? "/fr/register" : "/register"}?plan=${p.key}${yearly ? "&interval=annual" : ""}`}
+                >
+                  {tr(copy.action)}
+                  <ArrowGlyph />
+                </Cta>
+                <ul>
+                  {p.features.map((f) =>
+                    f.included ? (
+                      <li key={f.label}>
+                        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                          <path d="m3 8 3 3 7-7" stroke="currentColor" strokeWidth="2" />
+                        </svg>
+                        <FeatureLabel text={tr(f.label)} />
+                      </li>
+                    ) : (
+                      <li key={f.label} className="plan-feature-excluded">
+                        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                          <path
+                            d="M4.5 4.5l7 7M11.5 4.5l-7 7"
+                            stroke="currentColor"
+                            strokeWidth="2.4"
+                            strokeLinecap="round"
+                          />
+                        </svg>
+                        <span className="sr-only">{tr("Not included:")} </span>
+                        {tr(f.label)}
+                      </li>
+                    ),
+                  )}
+                </ul>
+              </article>
             );
           })}
         </div>
