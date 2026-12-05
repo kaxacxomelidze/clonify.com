@@ -1,57 +1,21 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
 import {
-  ArrowRight,
-  Bell,
   Bookmark,
-  Calendar,
-  Check,
   ChevronDown,
   ChevronRight,
-  Clock,
-  Cloud,
-  Code,
-  Compass,
-  CreditCard,
-  Download,
   EyeOff,
-  Globe,
-  Heart,
-  Home,
   Image as ImageIcon,
   ImagePlus,
   Layers,
-  Lightbulb,
   Lock,
-  Mail,
-  MapPin,
-  MessageCircle,
-  Phone,
-  Play,
   Plus,
-  Rocket,
   Search,
-  Settings,
-  Shield,
-  ShoppingCart,
   Sparkles,
-  Star,
   Trash2,
-  TrendingUp,
-  User,
-  Users,
-  Zap,
-  type LucideIcon,
 } from "lucide-react";
 import { elementKind, friendlyName, isSelectable, type PageSection } from "@/lib/editor-dom";
 import { ATTR_LOCK, ATTR_NAME, STUDIO_STYLE_ID } from "@/lib/studio/engine";
-import {
-  ELEMENTS,
-  GRAPHICS,
-  SECTIONS,
-  generateGraphic,
-  type GraphicKind,
-} from "@/lib/studio/blocks";
+import { ELEMENTS, SECTIONS } from "@/lib/studio/blocks";
 import {
   listAssets,
   listLibrary,
@@ -84,41 +48,6 @@ export type LeftActions = {
 };
 
 type Tab = "layers" | "add" | "library" | "assets";
-
-const ICONS: Array<[string, LucideIcon]> = [
-  ["Arrow", ArrowRight],
-  ["Bell", Bell],
-  ["Bookmark", Bookmark],
-  ["Calendar", Calendar],
-  ["Check", Check],
-  ["Clock", Clock],
-  ["Cloud", Cloud],
-  ["Code", Code],
-  ["Compass", Compass],
-  ["Card", CreditCard],
-  ["Download", Download],
-  ["Globe", Globe],
-  ["Heart", Heart],
-  ["Home", Home],
-  ["Idea", Lightbulb],
-  ["Lock", Lock],
-  ["Mail", Mail],
-  ["Pin", MapPin],
-  ["Chat", MessageCircle],
-  ["Phone", Phone],
-  ["Play", Play],
-  ["Rocket", Rocket],
-  ["Search", Search],
-  ["Settings", Settings],
-  ["Shield", Shield],
-  ["Cart", ShoppingCart],
-  ["Sparkles", Sparkles],
-  ["Star", Star],
-  ["Growth", TrendingUp],
-  ["User", User],
-  ["Team", Users],
-  ["Zap", Zap],
-];
 
 /* ----------------------------------------------------------------- layers */
 
@@ -549,22 +478,7 @@ function AssetsTab({
   uploading: boolean;
 }) {
   const [assets, setAssets] = useState(() => listAssets(outDir));
-  const [iconColor, setIconColor] = useState("#111111");
-  const [kind, setKind] = useState<GraphicKind>("orbital");
-  const [primary, setPrimary] = useState("#0f2a22");
-  const [accent, setAccent] = useState("#8fe3b0");
-  const [seed, setSeed] = useState(7);
   useEffect(() => setAssets(listAssets(outDir)), [outDir, version]);
-  const graphic = useMemo(
-    () => generateGraphic(kind, primary, accent, seed),
-    [kind, primary, accent, seed],
-  );
-  const iconSvg = (Icon: LucideIcon) =>
-    renderToStaticMarkup(<Icon size={32} color={iconColor} strokeWidth={1.8} />).replace(
-      "<svg",
-      '<svg style="display:inline-block;vertical-align:middle"',
-    );
-
   return (
     <div className="space-y-5 overflow-y-auto p-3">
       <section className="space-y-2">
@@ -572,7 +486,11 @@ function AssetsTab({
           <ImagePlus size={13} /> {uploading ? "Uploading…" : "Upload images"}
         </TextButton>
         <p className="text-[10px] text-muted-foreground">
-          Click an image to replace the selected image, or insert it. Right side: use as background.
+          Click an image to put it on the selected image, or insert it. Hover and press BG to use it
+          as a background.
+        </p>
+        <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
+          Uploaded assets · {assets.length}
         </p>
         {assets.length > 0 && (
           <div className="grid grid-cols-3 gap-1.5">
@@ -614,115 +532,6 @@ function AssetsTab({
             ))}
           </div>
         )}
-        <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
-          Uploaded assets · {assets.length}
-        </p>
-      </section>
-
-      <section className="space-y-2">
-        <div className="flex items-center justify-between">
-          <p className="text-[12px] font-semibold">Icon collection</p>
-          <label className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
-            Color
-            <input
-              type="color"
-              value={iconColor}
-              onChange={(e) => setIconColor(e.target.value)}
-              className="h-5 w-6 cursor-pointer rounded border-0 bg-transparent p-0"
-              aria-label="Icon color"
-            />
-          </label>
-        </div>
-        <div className="grid grid-cols-8 gap-1">
-          {ICONS.map(([name, Icon]) => (
-            <button
-              key={name}
-              type="button"
-              title={name}
-              onClick={() => actions.insertSvg(iconSvg(Icon))}
-              className="grid aspect-square place-items-center rounded-md border border-border text-muted-foreground hover:border-foreground/30 hover:text-foreground"
-            >
-              <Icon size={14} />
-            </button>
-          ))}
-        </div>
-      </section>
-
-      <section className="space-y-2">
-        <p className="text-[12px] font-semibold">Graphics studio</p>
-        <p className="text-[10px] text-muted-foreground">
-          Generate editable SVG artwork from colors and a seed.
-        </p>
-        <select
-          className={`${FIELD} cursor-pointer`}
-          value={kind}
-          onChange={(e) => setKind(e.target.value as GraphicKind)}
-          aria-label="Composition"
-        >
-          {GRAPHICS.map((g) => (
-            <option key={g.id} value={g.id}>
-              {g.name}
-            </option>
-          ))}
-        </select>
-        <div
-          className="overflow-hidden rounded-lg border border-border"
-          style={{ aspectRatio: "3 / 2" }}
-          dangerouslySetInnerHTML={{
-            __html: graphic.replace("<svg", '<svg width="100%" height="100%"'),
-          }}
-        />
-        <div className="grid grid-cols-3 gap-1.5 text-[10px] text-muted-foreground">
-          <label className="flex items-center gap-1">
-            Primary
-            <input
-              type="color"
-              value={primary}
-              onChange={(e) => setPrimary(e.target.value)}
-              className="h-5 w-6 cursor-pointer border-0 bg-transparent p-0"
-            />
-          </label>
-          <label className="flex items-center gap-1">
-            Accent
-            <input
-              type="color"
-              value={accent}
-              onChange={(e) => setAccent(e.target.value)}
-              className="h-5 w-6 cursor-pointer border-0 bg-transparent p-0"
-            />
-          </label>
-          <button
-            type="button"
-            onClick={() => setSeed((s) => s + 1)}
-            className="rounded-md border border-border hover:bg-accent"
-          >
-            ↻ Seed {seed}
-          </button>
-        </div>
-        <div className="flex gap-1.5">
-          <TextButton
-            onClick={() =>
-              actions.insertSvg(
-                graphic.replace(
-                  "<svg",
-                  '<svg style="display:block;width:100%;max-width:960px;height:auto;border-radius:16px"',
-                ),
-              )
-            }
-          >
-            <Plus size={13} /> Insert
-          </TextButton>
-          <TextButton
-            onClick={() =>
-              actions.useAsset(
-                "data:image/svg+xml;utf8," + encodeURIComponent(graphic),
-                "background",
-              )
-            }
-          >
-            <ImageIcon size={13} /> Use as background
-          </TextButton>
-        </div>
       </section>
     </div>
   );
