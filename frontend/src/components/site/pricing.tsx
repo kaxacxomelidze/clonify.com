@@ -175,7 +175,7 @@ export function Pricing() {
                   f.included ? (
                     <li key={f.label}>
                       <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                        <path d="m3 8 3 3 7-7" stroke="currentColor" strokeWidth="1.3" />
+                        <path d="m3 8 3 3 7-7" stroke="currentColor" strokeWidth="2" />
                       </svg>
                       <FeatureLabel text={tr(f.label)} />
                     </li>
