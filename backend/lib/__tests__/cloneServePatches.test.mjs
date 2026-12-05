@@ -6,6 +6,7 @@ import {
   bakeStaticMediaVisibilityHtml,
   stripRevealClasses,
   stripTrackingNoscript,
+  localizeSvgSpriteRefs,
 } from '../cloneServePatches.js';
 
 // Original server markup (nuts.com shape) and the snapshot an older clone saved:
@@ -67,4 +68,29 @@ test('editor drops tag-manager noscript frames and pixels, keeps image fallbacks
     + '<noscript><img src="/hero.jpg" alt=""></noscript>'
     + '<noscript><img height="1" src="https://www.facebook.com/tr?id=1&ev=PageView"></noscript></body>';
   assert.equal(stripTrackingNoscript(html), '<body><noscript><img src="/hero.jpg" alt=""></noscript></body>');
+});
+
+test('sprite icons point into the page itself, other root-hash links stay', () => {
+  const html = '<svg><use href="/#747691618"></use><use xlink:href=\'/#9\'/></svg><a href="/#pricing">Pricing</a>';
+  assert.equal(
+    localizeSvgSpriteRefs(html),
+    '<svg><use href="#747691618"></use><use xlink:href=\'#9\'/></svg><a href="/#pricing">Pricing</a>',
+  );
+});
+
+test('old bake CSS keeps finished tilts but still flattens translate-only and unrevealed layers', () => {
+  const html = '<html><head><style id="clonyfy-static-media-bake">'
+    + '[data-framer-appear-id]:not([aria-hidden="true"]){opacity:1!important;visibility:visible!important;transform:none!important}'
+    + '</style></head><body>'
+    + '<div id="tilt" data-framer-appear-id="a" style="opacity: 1; transform: translateY(-4px) rotate(-8.5deg);"></div>'
+    + '<div id="nav" data-framer-appear-id="b" style="opacity: 1; transform: translateX(-50%);"></div>'
+    + '<div id="early" data-framer-appear-id="c" style="opacity:0.001;transform:translateY(245px) rotate(4deg)"></div>'
+    + '</body></html>';
+  const out = upgradeStaticBakeCss(html);
+  assert.equal(upgradeStaticBakeCss(out), out, 'upgrade is idempotent');
+  const css = out.match(/<style[^>]*>([\s\S]*?)<\/style>/)[1];
+  assert.match(css, /\[data-framer-appear-id\]:not\(\[aria-hidden="true"\]\)\{opacity:1!important;visibility:visible!important\}/);
+  const flat = css.match(/([^{}]+)\{transform:none!important\}/)[1];
+  assert.ok(flat.includes(':not([style*="opacity: 1"][style*="rotate"])'));
+  assert.ok(!/opacity:1!important;visibility:visible!important;transform/.test(css));
 });

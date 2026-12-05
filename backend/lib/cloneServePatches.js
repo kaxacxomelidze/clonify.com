@@ -111,6 +111,26 @@ export function restoreUiLayerClasses(html, serverHtml) {
   });
 }
 
+// Appear/AOS layers get `transform:none` (the capture measured the page that way), except
+// a finished entrance that rests tilted (inline `opacity: 1` + rotate/skew): Framer's
+// rotated floating cards. Translate-only transforms stay off — the snapshot's layout
+// already accounts for them (a centred `translateX(-50%)` nav would shift twice).
+const APPEAR_SETTLED = [
+  ':not([style*="opacity: 1"][style*="rotate"])',
+  ':not([style*="opacity:1"][style*="rotate"])',
+  ':not([style*="opacity: 1"][style*="skew"])',
+  ':not([style*="opacity:1"][style*="skew"])',
+].join('');
+function keepSettledAppearTransforms(css) {
+  return css.replace(/([^{}]+)\{([^{}]*)\}/g, (rule, sel, body) => {
+    if (!/data-framer-appear-id|data-aos/.test(sel) || sel.includes(APPEAR_SETTLED)) return rule;
+    if (!/transform\s*:\s*none\s*!important/.test(body)) return rule;
+    const rest = body.replace(/;?\s*transform\s*:\s*none\s*!important\s*;?/, ';').replace(/^;|;$/g, '');
+    const settled = sel.split(',').map((x) => `${x.trim()}${APPEAR_SETTLED}`).join(',');
+    return `${rest ? `${sel}{${rest}}` : ''}${settled}{transform:none!important}`;
+  });
+}
+
 /**
  * Bake CSS saved into older clones forces every `.opacity-0` / `.invisible` visible,
  * which would override the restored classes above. Exclude marked layers from those
@@ -119,8 +139,9 @@ export function restoreUiLayerClasses(html, serverHtml) {
 export function upgradeStaticBakeCss(html) {
   return String(html || '').replace(
     /(<style[^>]*\bid=["']clonyfy-static-media-bake["'][^>]*>)([\s\S]*?)(<\/style>)/i,
-    (m, open, css, close) => {
-      if (css.includes('data-clonyfy-ui-hidden')) return m;
+    (m, open, rawCss, close) => {
+      const css = keepSettledAppearTransforms(rawCss);
+      if (css.includes('data-clonyfy-ui-hidden')) return `${open}${css}${close}`;
       const next = css.replace(/([^{}]+)\{([^{}]*)\}/g, (rule, sel, body) => {
         const forced = /opacity-0|\.invisible|\[style\*="(?:opacity|visibility)|(?:^|,)\s*(?:img|picture|video|source)\s*(?:,|$)/.test(sel.trim());
         if (!forced || !/opacity\s*:\s*1|visibility\s*:\s*visible/.test(body)) return rule;
@@ -143,6 +164,21 @@ export function stripTrackingNoscript(html) {
   return String(html || '').replace(/<noscript\b[^>]*>([\s\S]*?)<\/noscript>/gi, (m, inner) => (
     /<iframe\b/i.test(inner) || TRACKER_RE.test(inner) ? '' : m
   ));
+}
+
+/**
+ * Framer (and some other builders) draw icons from an inline SVG sprite with
+ * `<use href="/#123">`. That only resolves to the same document on the site's own root
+ * URL; served from /api/page, a srcdoc with a <base>, or an exported sub-page it points at
+ * another document and every such icon (button arrows, play buttons…) renders empty.
+ * The sprite is in the page itself, so point those references at it directly.
+ */
+export function localizeSvgSpriteRefs(html) {
+  const out = String(html || '');
+  if (!out.includes('/#')) return out;
+  return out.replace(/<use\b[^>]*>/gi, (tag) =>
+    tag.replace(/(\s(?:xlink:)?href\s*=\s*)(["'])\/#/gi, '$1$2#'),
+  );
 }
 
 /**
