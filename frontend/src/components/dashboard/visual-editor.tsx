@@ -1965,10 +1965,10 @@ export function VisualEditor({
 
   return (
     <div
-      className={`flex flex-col overflow-hidden bg-background ${onboarding ? "h-full" : "h-dvh"}`}
+      className={`flow-stage flex flex-col overflow-hidden bg-background ${onboarding ? "h-full" : "h-dvh"}`}
     >
       {/* Top bar */}
-      <header className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-hairline px-3 py-2 sm:gap-2">
+      <header className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-hairline bg-background/60 px-3 py-2 backdrop-blur-xl sm:gap-2">
         {!onboarding && (
           <Link
             to="/dashboard"
@@ -2291,8 +2291,8 @@ export function VisualEditor({
           onMouseDown={keepTextFocus}
           className={
             simple
-              ? "max-h-[45dvh] min-h-0 shrink-0 overflow-auto overscroll-contain border-t border-hairline lg:max-h-none lg:border-l lg:border-t-0"
-              : `min-h-0 border-hairline lg:block lg:max-h-none lg:border-l lg:border-t-0 ${sidePane === "inspect" ? "max-h-[42dvh] overflow-auto border-t" : "hidden"}`
+              ? "max-h-[45dvh] min-h-0 shrink-0 overflow-auto overscroll-contain border-t border-hairline lg:max-h-none lg:border-l lg:border-t-0 flow-panel"
+              : `min-h-0 border-hairline lg:block lg:max-h-none lg:border-l lg:border-t-0 flow-panel ${sidePane === "inspect" ? "max-h-[42dvh] overflow-auto border-t" : "hidden"}`
           }
         >
           {simple ? (

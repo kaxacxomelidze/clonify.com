@@ -4,6 +4,7 @@ import {
   Banknote,
   Briefcase,
   Building2,
+  Check,
   Cloud,
   Code2,
   Globe,
@@ -105,22 +106,19 @@ export function OnboardingQuestions({ onDone }: { onDone: () => void }) {
   }
 
   return (
-    <div className="rounded-2xl border border-border bg-accent/10 p-5 sm:p-6">
-      <div className="flex items-center justify-between text-xs text-muted-foreground">
+    <div className="flow-card p-6 sm:p-8">
+      <div className="flow-kicker flex items-center justify-between">
         <span>
           Personalization · {index + 1} of {QUESTIONS.length}
         </span>
         <span className="tabular-nums">{Math.round(((index + 1) / QUESTIONS.length) * 100)}%</span>
       </div>
-      <div className="mt-2 h-1 overflow-hidden rounded-full bg-accent">
-        <div
-          className="h-full rounded-full bg-foreground transition-[width] duration-500"
-          style={{ width: `${((index + 1) / QUESTIONS.length) * 100}%` }}
-        />
+      <div className="flow-bar mt-3">
+        <span style={{ width: `${((index + 1) / QUESTIONS.length) * 100}%` }} />
       </div>
-      <h2 className="mt-5 text-xl font-semibold tracking-tight sm:text-2xl">{q.title}</h2>
+      <h2 className="mt-6 font-display text-2xl font-medium tracking-[-0.03em] sm:text-3xl">{q.title}</h2>
       {q.subtitle && <p className="mt-1 text-sm text-muted-foreground">{q.subtitle}</p>}
-      <div role="radiogroup" aria-label={q.title} className="mt-5 space-y-2">
+      <div role="radiogroup" aria-label={q.title} className="mt-6 space-y-2.5">
         {q.options.map((o) => {
           const Icon = o.icon;
           const active = choice === o.id;
@@ -131,23 +129,22 @@ export function OnboardingQuestions({ onDone }: { onDone: () => void }) {
               role="radio"
               aria-checked={active}
               onClick={() => setChoice(o.id)}
-              className={cn(
-                "flex w-full items-center gap-3 rounded-xl border px-4 py-3 text-left text-sm transition-colors",
-                active
-                  ? "border-foreground/70 bg-accent/60"
-                  : "border-border hover:border-foreground/30 hover:bg-accent/30",
-              )}
+              className="flow-option"
             >
-              <Icon className="h-4 w-4 shrink-0 text-muted-foreground" />
+              <span className="flow-option-icon">
+                <Icon className="h-[18px] w-[18px]" />
+              </span>
               <span className="flex-1 font-medium">{o.label}</span>
               <span
                 aria-hidden="true"
                 className={cn(
-                  "grid h-4 w-4 shrink-0 place-items-center rounded-full border",
-                  active ? "border-foreground" : "border-muted-foreground/60",
+                  "grid h-5 w-5 shrink-0 place-items-center rounded-full border transition-colors",
+                  active
+                    ? "border-[var(--flow-green)] bg-[var(--flow-green)] text-black"
+                    : "border-muted-foreground/50",
                 )}
               >
-                {active && <span className="h-2 w-2 rounded-full bg-foreground" />}
+                {active && <Check className="h-3 w-3" strokeWidth={3} />}
               </span>
             </button>
           );
@@ -157,7 +154,7 @@ export function OnboardingQuestions({ onDone }: { onDone: () => void }) {
         type="button"
         disabled={!choice}
         onClick={() => next(choice)}
-        className="mt-5 inline-flex h-11 w-full items-center justify-center gap-2 rounded-full bg-foreground text-sm font-semibold text-background transition-opacity hover:opacity-90 disabled:opacity-40"
+        className="flow-cta mt-6"
       >
         Continue <ArrowRight className="h-4 w-4" />
       </button>

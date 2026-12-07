@@ -21,6 +21,7 @@ import {
   OnboardingQuestions,
   onboardingQuestionsDone,
 } from "@/components/onboarding/onboarding-questions";
+import { FlowOrbit } from "@/components/onboarding/flow-orbit";
 import { useAuth } from "@/hooks/use-auth";
 import { useInteractivePreview } from "@/hooks/use-interactive-preview";
 import { useWhopReturn } from "@/hooks/use-whop-return";
@@ -358,7 +359,9 @@ function StartPage() {
   const current = STEP_INDEX[step];
 
   return (
-    <main className="dashboard-shell relative min-h-dvh bg-background text-foreground">
+    <main className="dashboard-shell flow-stage relative min-h-dvh bg-background text-foreground">
+      <div className="flow-grid" aria-hidden />
+      <FlowOrbit />
       <header className="flex items-center justify-between gap-4 px-5 py-4 sm:px-8">
         <span className="flex items-center gap-2">
           <BrandMark className="h-7 w-7" />
@@ -390,8 +393,8 @@ function StartPage() {
               <span className="mb-5 inline-flex items-center gap-2 rounded-full border border-border px-3 py-1 text-xs text-muted-foreground">
                 <Sparkles className="h-3.5 w-3.5" /> Step 1 — paste a website
               </span>
-              <h1 className="text-4xl font-semibold tracking-tight sm:text-5xl">
-                Clone any website
+              <h1 className="font-display text-4xl font-semibold tracking-tight sm:text-6xl">
+                <span className="flow-title">Clone any website</span>
                 <br />
                 <span className="text-muted-foreground">in seconds with AI.</span>
               </h1>
@@ -433,7 +436,7 @@ function StartPage() {
           {step === "generating" && (
             <div className="@container">
               <div className="mb-6 text-center lg:text-left">
-                <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">
+                <h1 className="font-display text-3xl font-semibold tracking-tight sm:text-4xl">
                   {cloneDone ? "Your website is ready" : `Rebuilding ${domain || "your website"}…`}
                 </h1>
                 <p className="mt-2 text-sm text-muted-foreground">
@@ -461,14 +464,14 @@ function StartPage() {
           {step === "ready" && (
             <div>
               <div className="text-center">
-                <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">
+                <h1 className="flow-title font-display text-3xl font-semibold tracking-tight sm:text-4xl">
                   Your clone of {domain} is ready.
                 </h1>
                 <p className="mt-2 text-sm text-muted-foreground">
                   Now make it yours: change the text, images, colors and fonts.
                 </p>
               </div>
-              <div className="mt-6 overflow-hidden rounded-2xl border border-border bg-accent/20">
+              <div className="flow-card mt-6 overflow-hidden">
                 <div className="flex items-center gap-2 border-b border-border px-4 py-2.5">
                   <span className="h-2.5 w-2.5 rounded-full bg-foreground/20" />
                   <span className="h-2.5 w-2.5 rounded-full bg-foreground/20" />
@@ -493,7 +496,7 @@ function StartPage() {
                   type="button"
                   onClick={goCustomize}
                   disabled={!outDir}
-                  className="inline-flex items-center justify-center gap-2 rounded-full bg-foreground px-7 py-3.5 text-sm font-semibold text-background transition-opacity hover:opacity-90 disabled:opacity-50"
+                  className="flow-cta !w-auto px-8"
                 >
                   <PenTool className="h-4 w-4" /> Customize Website
                 </button>

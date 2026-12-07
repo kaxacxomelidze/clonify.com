@@ -1310,3 +1310,260 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ───────── Guided flow (sign-up → rebuild → customize) ─────────
+   Same language as the site and dashboard: neutral black, hairline borders, a soft white halo,
+   sage glow (the sign-up page's), mono micro-labels, line-art SVG and the #22c55e check green. */
+.flow-stage {
+  --flow-sage: #d9e3ca;
+  --flow-green: #22c55e;
+  position: relative;
+  isolation: isolate;
+  overflow-x: clip;
+}
+.flow-stage::before,
+.flow-stage::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: 999px;
+  filter: blur(80px);
+}
+.flow-stage::before {
+  inset: -14% auto auto 50%;
+  width: min(70vw, 900px);
+  height: min(42vw, 520px);
+  margin-left: calc(min(70vw, 900px) / -2);
+  background: radial-gradient(ellipse, color-mix(in srgb, var(--foreground) 13%, transparent), transparent 70%);
+}
+.flow-stage::after {
+  inset: auto auto -10% -8%;
+  width: min(40vw, 520px);
+  height: min(40vw, 520px);
+  background: radial-gradient(circle, color-mix(in srgb, var(--flow-sage) 11%, transparent), transparent 70%);
+  animation: flow-drift 18s ease-in-out infinite alternate;
+}
+@keyframes flow-drift {
+  from {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    transform: translate3d(6%, -6%, 0) scale(1.15);
+  }
+}
+.flow-grid {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-image:
+    linear-gradient(to right, color-mix(in srgb, var(--foreground) 4.5%, transparent) 1px, transparent 1px),
+    linear-gradient(to bottom, color-mix(in srgb, var(--foreground) 4.5%, transparent) 1px, transparent 1px);
+  background-size: 64px 64px;
+  mask-image: radial-gradient(ellipse 65% 50% at 50% 20%, #000 20%, transparent 75%);
+}
+/* Line-art orbit behind the hero: concentric hairlines, a travelling dot (the site's orbit scene). */
+.flow-orbit {
+  position: absolute;
+  left: 61.5%;
+  top: 12vh;
+  z-index: -1;
+  width: min(92vw, 880px);
+  aspect-ratio: 1;
+  transform: translateX(-50%);
+  pointer-events: none;
+  opacity: 0.9;
+  mask-image: radial-gradient(circle, #000 35%, transparent 72%);
+}
+.flow-orbit svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.flow-orbit .ring {
+  fill: none;
+  stroke: color-mix(in srgb, var(--foreground) 11%, transparent);
+  stroke-width: 1;
+}
+.flow-orbit .spin {
+  transform-origin: 50% 50%;
+  animation: flow-spin 38s linear infinite;
+}
+.flow-orbit .spin-slow {
+  transform-origin: 50% 50%;
+  animation: flow-spin 64s linear infinite reverse;
+}
+.flow-orbit .dot {
+  fill: var(--foreground);
+  filter: drop-shadow(0 0 6px color-mix(in srgb, var(--foreground) 70%, transparent));
+}
+.flow-orbit .dot-dim {
+  fill: color-mix(in srgb, var(--foreground) 45%, transparent);
+}
+@keyframes flow-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.flow-title {
+  background: linear-gradient(
+    180deg,
+    var(--foreground) 35%,
+    color-mix(in srgb, var(--foreground) 62%, transparent)
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.flow-kicker {
+  font: 10px var(--font-mono);
+  letter-spacing: 0.15em;
+  text-transform: uppercase;
+  color: var(--muted-foreground);
+}
+.flow-card {
+  position: relative;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background:
+    var(--sheen),
+    color-mix(in oklab, var(--card) 82%, transparent);
+  backdrop-filter: blur(14px);
+  box-shadow:
+    0 40px 120px -48px color-mix(in srgb, var(--foreground) 28%, transparent),
+    inset 0 1px 0 color-mix(in srgb, var(--foreground) 10%, transparent);
+}
+.flow-bar {
+  height: 3px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--foreground) 10%, transparent);
+}
+.flow-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--foreground);
+  box-shadow: 0 0 14px color-mix(in srgb, var(--foreground) 60%, transparent);
+  transition: width 0.6s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.flow-option {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 0.85rem;
+  padding: 0.85rem 1rem;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--foreground) 2.5%, transparent);
+  text-align: left;
+  font-size: 0.95rem;
+  transition:
+    transform 0.25s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.25s,
+    background 0.25s,
+    box-shadow 0.25s;
+}
+.flow-option:hover {
+  transform: translateY(-1px);
+  border-color: color-mix(in srgb, var(--foreground) 40%, transparent);
+  background: color-mix(in srgb, var(--foreground) 6%, transparent);
+}
+.flow-option[aria-checked="true"] {
+  border-color: color-mix(in srgb, var(--foreground) 85%, transparent);
+  background: color-mix(in srgb, var(--foreground) 9%, transparent);
+  box-shadow: 0 14px 40px -22px color-mix(in srgb, var(--foreground) 55%, transparent);
+}
+.flow-option-icon {
+  display: grid;
+  width: 2.1rem;
+  height: 2.1rem;
+  flex: 0 0 auto;
+  place-items: center;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  color: var(--muted-foreground);
+  transition:
+    background 0.25s,
+    color 0.25s,
+    border-color 0.25s;
+}
+.flow-option[aria-checked="true"] .flow-option-icon {
+  background: var(--foreground);
+  border-color: var(--foreground);
+  color: var(--background);
+}
+.flow-cta {
+  display: inline-flex;
+  height: 2.9rem;
+  width: 100%;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  border-radius: 999px;
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: var(--primary-foreground);
+  background: var(--foreground);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--foreground) 30%, transparent),
+    0 14px 44px -16px color-mix(in srgb, var(--foreground) 60%, transparent);
+  transition:
+    transform 0.25s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.25s,
+    opacity 0.25s;
+}
+.flow-cta:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--foreground) 45%, transparent),
+    0 18px 56px -14px color-mix(in srgb, var(--foreground) 80%, transparent);
+}
+.flow-cta:disabled {
+  opacity: 0.35;
+  box-shadow: none;
+}
+.flow-rail-line {
+  position: absolute;
+  left: 0.45rem;
+  top: 0.6rem;
+  bottom: 0.6rem;
+  width: 1px;
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--foreground) 55%, transparent),
+    color-mix(in srgb, var(--foreground) 8%, transparent) 70%
+  );
+}
+.flow-dot {
+  height: 0.55rem;
+  width: 0.55rem;
+  border-radius: 999px;
+  background: var(--foreground);
+  box-shadow:
+    0 0 0 4px color-mix(in srgb, var(--foreground) 14%, transparent),
+    0 0 20px color-mix(in srgb, var(--foreground) 70%, transparent);
+  animation: flow-pulse 2.4s ease-in-out infinite;
+}
+@keyframes flow-pulse {
+  50% {
+    box-shadow:
+      0 0 0 8px color-mix(in srgb, var(--foreground) 5%, transparent),
+      0 0 28px color-mix(in srgb, var(--foreground) 85%, transparent);
+  }
+}
+/* Editor side panel: the same sheen as the site's cards. */
+.flow-panel {
+  background:
+    var(--sheen),
+    color-mix(in oklab, var(--card) 55%, transparent);
+}
+@media (prefers-reduced-motion: reduce) {
+  .flow-stage::after,
+  .flow-dot,
+  .flow-orbit .spin,
+  .flow-orbit .spin-slow {
+    animation: none;
+  }
+}

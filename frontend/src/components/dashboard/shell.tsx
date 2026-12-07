@@ -54,7 +54,7 @@ function Sidebar({
     <div className="dashboard-sidebar">
       {/* Same 72px row as the top bar, so the logo and the controls share one line. */}
       <div className={inDrawer ? "dashboard-sidebar-brand pr-16" : "dashboard-sidebar-brand"}>
-        <Link to="/" aria-label="Clonyfy home" onClick={onNavigate} className="w-fit">
+        <Link to="/dashboard" aria-label="Clonyfy dashboard" onClick={onNavigate} className="w-fit">
           <Brand />
         </Link>
       </div>

@@ -155,9 +155,13 @@ function EmptyHint() {
   return (
     // On phones the page itself says "Click any text…"; the panel keeps its room for the page.
     <div className="hidden p-4 lg:block">
-      <div className="rounded-2xl border border-dashed border-border p-5">
-        <MousePointerClick size={22} className="text-emerald-400" />
-        <p className="mt-3 text-base font-semibold">Click any text on the page to edit it</p>
+      <div className="flow-card p-5">
+        <span className="grid h-10 w-10 place-items-center rounded-[10px] border border-border bg-foreground/[0.04]">
+          <MousePointerClick size={20} className="text-[var(--flow-green)]" />
+        </span>
+        <p className="mt-4 font-display text-[1.05rem] font-medium tracking-[-0.02em] text-balance">
+          Click any text on the page to edit it
+        </p>
         <p className="mt-1 text-sm text-muted-foreground">
           Then just type. It saves with one click.
         </p>

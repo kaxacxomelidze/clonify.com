@@ -416,50 +416,7 @@ export function CaptureDetails({
                 </p>
               </section>
             )}
-            {canPreview ? (
-              <div className="overflow-hidden rounded-2xl border border-border">
-                {iframeError ? (
-                  <div className="capture-preview-frame flex flex-col items-center justify-center gap-3 bg-background px-6 text-center">
-                    <p className="text-sm text-muted-foreground">
-                      Inline preview could not load. Use Open preview to view it on the API host.
-                    </p>
-                    <button
-                      type="button"
-                      className="dashboard-button"
-                      onClick={() => void openPreview()}
-                      disabled={busy === "preview"}
-                    >
-                      <Eye size={16} />
-                      Open preview
-                    </button>
-                  </div>
-                ) : (
-                  <iframe
-                    ref={frameRef}
-                    title={`Preview ${job.domain}`}
-                    src={previewSrc}
-                    className="capture-preview-frame w-full bg-background"
-                    sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox"
-                    onError={() => setIframeError(true)}
-                    onLoad={(event) => {
-                      try {
-                        const doc = event.currentTarget.contentDocument;
-                        const text = doc?.body?.innerText || "";
-                        if (
-                          /no clone loaded|not authenticated|not found|internal server error|missing from disk/i.test(
-                            text,
-                          )
-                        ) {
-                          setIframeError(true);
-                        }
-                      } catch {
-                        /* cross-origin — treat as loaded if no hard error event */
-                      }
-                    }}
-                  />
-                )}
-              </div>
-            ) : (
+            {!canPreview && (
               <p className="text-sm text-muted-foreground">
                 {job.status === "running"
                   ? "Clone is still running. Preview and export unlock when it finishes."

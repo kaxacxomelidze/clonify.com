@@ -611,21 +611,6 @@ function ClonePage() {
             {error}
           </p>
         )}
-        {!busy && (
-          <div className="mt-5 flex flex-wrap items-center gap-2">
-            <span className="mr-2 text-xs text-muted-foreground">Try a sample</span>
-            {["stripe.com", "notion.com", "linear.app"].map((domain) => (
-              <button
-                type="button"
-                key={domain}
-                className="dashboard-button text-xs"
-                onClick={() => void start(`https://${domain}`, true)}
-              >
-                {domain} ↗
-              </button>
-            ))}
-          </div>
-        )}
       </form>
 
       {phase === "idle" && <CapturePipeline />}

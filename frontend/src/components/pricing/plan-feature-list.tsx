@@ -6,6 +6,18 @@ import { cn } from "@/lib/utils";
  * A plan's feature rows: ✓ for what is included, a red ❌ for what is not
  * ("clearly show what is included and what is NOT included").
  */
+/** "10 Website Clones / Month" → the amount ("10", "30", "Unlimited") in bold. */
+function BoldAmount({ text }: { text: string }) {
+  const m = /^(\d+|Unlimited)(\s.*Clones.*)$/.exec(text);
+  if (!m) return <>{text}</>;
+  return (
+    <>
+      <strong className="font-bold text-foreground">{m[1]}</strong>
+      {m[2]}
+    </>
+  );
+}
+
 export function PlanFeatureList({
   features,
   className,
@@ -37,7 +49,7 @@ export function PlanFeatureList({
           )}
           <span>
             {!f.included && <span className="sr-only">{notIncludedLabel} </span>}
-            {f.label}
+            <BoldAmount text={f.label} />
           </span>
         </li>
       ))}
