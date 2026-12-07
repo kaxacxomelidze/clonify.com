@@ -325,6 +325,8 @@ function getAnonId(): string {
  */
 export type FunnelEvent =
   | "landing_view"
+  | "page_view"
+  | "clone_started"
   | "signup_view"
   | "onboarding_started"
   | "onboarding_completed"
@@ -686,7 +688,7 @@ export async function startClone(input: {
   pages?: string[];
 }) {
   await ensureApiAwake({ attempts: 8, timeoutMs: 12_000 }).catch(() => {});
-  return apiFetch<CloneJobResponse>("/api/clone", {
+  const job = await apiFetch<CloneJobResponse>("/api/clone", {
     method: "POST",
     body: {
       url: input.url,
@@ -699,6 +701,8 @@ export async function startClone(input: {
     timeoutMs: 120_000,
     retries: 2,
   });
+  track("clone_started", { source: "clonyfy_app" }, false);
+  return job;
 }
 
 export type DiscoveredPage = { url: string; source: "start" | "link" | "sitemap" };
@@ -1378,6 +1382,23 @@ export async function connectGitHub(token: string) {
   }>("/api/github/connect", {
     method: "POST",
     body: { token },
+  });
+}
+
+export async function getMixpanelConnection() {
+  return apiFetch<{ connected: boolean }>('/api/integrations/mixpanel');
+}
+
+export async function connectMixpanel(projectToken: string) {
+  return apiFetch<{ ok: boolean; connected: boolean }>('/api/integrations/mixpanel', {
+    method: 'PUT',
+    body: { projectToken },
+  });
+}
+
+export async function disconnectMixpanel() {
+  return apiFetch<{ ok: boolean; connected: boolean }>('/api/integrations/mixpanel', {
+    method: 'DELETE',
   });
 }
 

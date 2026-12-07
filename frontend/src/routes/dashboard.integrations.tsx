@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { Check, Figma, Github } from "lucide-react";
-import { ApiError, connectGitHub } from "@/lib/api";
+import { BarChart3, Check, Figma, Github } from "lucide-react";
+import {
+  ApiError, connectGitHub, connectMixpanel, disconnectMixpanel, getMixpanelConnection,
+} from "@/lib/api";
 import { toast } from "sonner";
 
 export const Route = createFileRoute("/dashboard/integrations")({
@@ -15,6 +17,9 @@ function IntegrationsPage() {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [repos, setRepos] = useState<Array<{ fullName: string; htmlUrl: string }>>([]);
+  const [mixpanelToken, setMixpanelToken] = useState("");
+  const [mixpanelConnected, setMixpanelConnected] = useState(false);
+  const [mixpanelBusy, setMixpanelBusy] = useState(false);
 
   useEffect(() => {
     try {
@@ -24,6 +29,43 @@ function IntegrationsPage() {
       /* optional */
     }
   }, []);
+
+  useEffect(() => {
+    void getMixpanelConnection().then((data) => setMixpanelConnected(data.connected)).catch(() => {});
+  }, []);
+
+  const connectAnalytics = async () => {
+    setMixpanelBusy(true);
+    try {
+      await connectMixpanel(mixpanelToken.trim());
+      setMixpanelConnected(true);
+      setMixpanelToken("");
+      toast.success("Mixpanel connected");
+      setNotice("Clonyfy usage and exported-site page views are connected to Mixpanel.");
+    } catch (err) {
+      const message = err instanceof ApiError ? err.message : "Could not connect Mixpanel.";
+      setNotice(message);
+      toast.error(message);
+    } finally {
+      setMixpanelBusy(false);
+    }
+  };
+
+  const disconnectAnalytics = async () => {
+    setMixpanelBusy(true);
+    try {
+      await disconnectMixpanel();
+      setMixpanelConnected(false);
+      toast.success("Mixpanel disconnected");
+      setNotice("Mixpanel tracking has been disconnected.");
+    } catch (err) {
+      const message = err instanceof ApiError ? err.message : "Could not disconnect Mixpanel.";
+      setNotice(message);
+      toast.error(message);
+    } finally {
+      setMixpanelBusy(false);
+    }
+  };
 
   const connect = async () => {
     if (!token.trim()) {
@@ -64,6 +106,43 @@ function IntegrationsPage() {
         </p>
       </header>
       <div className="grid gap-5 md:grid-cols-2">
+        <section className="integration-card surface rounded-3xl p-6" data-connected={mixpanelConnected}>
+          <div className="flex items-center gap-4">
+            <span className="grid h-12 w-12 place-items-center rounded-2xl border border-border">
+              <BarChart3 size={24} strokeWidth={1.5} />
+            </span>
+            <div>
+              <h2 className="font-display text-xl">Mixpanel</h2>
+              <p className="mt-1 text-[10px] uppercase tracking-widest text-muted-foreground">
+                {mixpanelConnected ? "Connected · app + exports" : "Product and site analytics"}
+              </p>
+            </div>
+            {mixpanelConnected && <Check size={16} className="ml-auto" />}
+          </div>
+          <p className="mt-5 text-sm leading-relaxed text-muted-foreground">
+            Track Clonyfy page views and clone starts, plus page views on sites you export. Find the
+            32-character Project Token in Mixpanel under Project Settings → Project Details.
+          </p>
+          {!mixpanelConnected && (
+            <label className="mt-5 block text-sm">
+              Project Token
+              <input type="password" value={mixpanelToken} onChange={(e) => setMixpanelToken(e.target.value)}
+                placeholder="32-character project token" className="mt-2 w-full rounded-xl border border-border bg-background p-3" autoComplete="off" />
+            </label>
+          )}
+          <div className="mt-4">
+            {mixpanelConnected ? (
+              <button className="dashboard-button" disabled={mixpanelBusy} onClick={() => void disconnectAnalytics()}>
+                {mixpanelBusy ? "Disconnecting…" : "Disconnect Mixpanel"}
+              </button>
+            ) : (
+              <button className="dashboard-button bg-primary text-primary-foreground disabled:opacity-50" disabled={mixpanelBusy || !mixpanelToken.trim()} onClick={() => void connectAnalytics()}>
+                {mixpanelBusy ? "Verifying…" : "Connect Mixpanel"}
+              </button>
+            )}
+          </div>
+        </section>
+
         <section
           className="integration-card surface rounded-3xl p-6"
           data-connected={!!githubLogin}

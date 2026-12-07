@@ -20,6 +20,7 @@ import {
   getAllPayments, getPaymentsByUser, getPaymentById, insertPayment, updatePayment, getPendingPaymentByUserPlan, getAdminStats,
   getPaymentByTxId, updatePaymentFields,
   getSettings, saveSettings,
+  getSetting, setSetting,
   getUserBlockReason, getUserBlockReasons, setUserBlockReason,
   getShare, insertShare, insertUsageEvent, deleteUsageEvent, countUsageEventsSince,
   getAllPromoCodes, getPromoCode, insertPromoCode, incrementPromoUsed, deletePromoCode,
@@ -1196,6 +1197,50 @@ async function sendEmail(to, subject, html) {
 function mixpanelToken() {
   return String(process.env.MIXPANEL_TOKEN || '').trim();
 }
+const mixpanelSettingKey = (userId) => `mixpanel_project_token:${String(userId || '')}`;
+
+function mixpanelTrackingSnippet(projectToken) {
+  const token = JSON.stringify(String(projectToken || ''));
+  return `<script>(function(){var t=${token};if(!t)return;var s=document.createElement('script');s.async=true;s.src='https://cdn.mxpnl.com/libs/mixpanel-2-latest.min.js';s.onload=function(){if(!window.mixpanel)return;window.mixpanel.init(t,{autocapture:false,track_pageview:false,persistence:'localStorage'});window.mixpanel.track('clone_page_view',{source:'clonyfy_export',pathname:location.pathname});};document.head.appendChild(s);})();</script>`;
+}
+
+function injectMixpanelIntoClone(dir, projectToken) {
+  if (!projectToken || !existsSync(dir)) return 0;
+  const snippet = mixpanelTrackingSnippet(projectToken);
+  let updated = 0;
+  const walk = (folder) => {
+    for (const entry of readdirSync(folder, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        if (!['node_modules', '.next', '.git'].includes(entry.name)) walk(join(folder, entry.name));
+        continue;
+      }
+      if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.html')) continue;
+      const path = join(folder, entry.name);
+      const html = readFileSync(path, 'utf8');
+      if (html.includes("source:'clonyfy_export'")) continue;
+      const next = /<\/body\s*>/i.test(html) ? html.replace(/<\/body\s*>/i, `${snippet}</body>`) : `${html}\n${snippet}`;
+      writeFileSync(path, next, 'utf8');
+      updated++;
+    }
+  };
+  walk(dir);
+  return updated;
+}
+
+async function forwardToConnectedMixpanel(name, { userId, props = {}, path = null } = {}) {
+  if (!userId) return;
+  const token = String((await getSetting(mixpanelSettingKey(userId)).catch(() => null))?.value || '').trim();
+  if (!token) return;
+  fetch('https://api.mixpanel.com/track', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'text/plain' },
+    body: JSON.stringify([{ event: name, properties: {
+      token, distinct_id: String(userId), time: Date.now(), $insert_id: randomUUID(),
+      source: 'clonyfy_app', ...(path ? { path } : {}), ...(props || {}),
+    } }]),
+    signal: AbortSignal.timeout(8000),
+  }).catch(() => {});
+}
 function mixpanelInsertId(value) {
   return String(value || randomUUID()).replace(/[^A-Za-z0-9-]/g, '').slice(0, 36) || randomUUID();
 }
@@ -1240,6 +1285,7 @@ async function trackServerEvent(name, { user = null, anonId = null, props = null
     userId: user?.id || null, anonId, insertId, ip,
     props: { ...(user?.plan ? { plan: normalizePlan(user.plan) } : {}), ...(props || {}), ...(path ? { path } : {}) },
   });
+  void forwardToConnectedMixpanel(name, { userId: user?.id, props: { ...(props || {}) }, path });
 }
 
 // ── Login codes (anti-bot) ────────────────────────────────────────────────────
@@ -4489,7 +4535,7 @@ function assertValidZipFile(zipPath) {
   return size;
 }
 
-async function buildOutputZip(outDir, { onProgress } = {}) {
+async function buildOutputZip(outDir, { onProgress, userId } = {}) {
   if (!isInsideOutputDir(outDir)) throw new Error('Invalid output folder');
   ensureOutputDir();
   onProgress?.({ progress: 4, stage: 'Starting export…' });
@@ -4522,6 +4568,8 @@ async function buildOutputZip(outDir, { onProgress } = {}) {
     if (!cloneOutputHasPages(materialized.dir)) {
       throw new Error('Export regeneration cleared page HTML. Re-run the clone, then export again.');
     }
+    const projectToken = (await getSetting(mixpanelSettingKey(userId)))?.value || '';
+    injectMixpanelIntoClone(materialized.dir, projectToken);
     await createCrossPlatformZip(materialized.dir, zipPath, {
       skipDirs: ['node_modules', '.next', '.git'],
       onProgress,
@@ -4552,6 +4600,7 @@ function startZipExportJob({ userId, outDir }) {
   void (async () => {
     try {
       const result = await buildOutputZip(outDir, {
+        userId,
         onProgress: ({ progress, stage }) => {
           job.progress = Math.max(1, Math.min(99, Number(progress) || job.progress));
           if (stage) job.stage = stage;
@@ -5698,6 +5747,45 @@ async function handleRequest(req, res) {
     if (user.blocked) return await blockedUserResponse(res, user);
     const usage = await getUserUsageSummary(user);
     return json(res, { user: userPublic(user), usage });
+  }
+
+  if (url.pathname === '/api/integrations/mixpanel') {
+    const user = await getSessionUser(req);
+    if (!user) return json(res, { error: 'Not authenticated' }, 401);
+    if (req.method === 'GET') {
+      const saved = await getSetting(mixpanelSettingKey(user.id));
+      return json(res, { connected: !!saved?.value });
+    }
+    if (req.method === 'DELETE') {
+      await setSetting(mixpanelSettingKey(user.id), '');
+      return json(res, { ok: true, connected: false });
+    }
+    if (req.method === 'PUT') {
+      const body = await readJsonBody(req, 10_000);
+      const projectToken = String(body?.projectToken || '').trim();
+      if (!/^[a-f0-9]{32}$/i.test(projectToken)) {
+        return json(res, { error: 'Enter the 32-character Mixpanel Project Token.' }, 400);
+      }
+      try {
+        const event = Buffer.from(JSON.stringify({
+          event: 'mixpanel_connection_test',
+          properties: { token: projectToken, time: Math.floor(Date.now() / 1000), source: 'clonyfy_app', ip: 0 },
+        })).toString('base64');
+        const check = await fetch('https://api.mixpanel.com/track?verbose=1&ip=0', {
+          method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: event,
+          signal: AbortSignal.timeout(10_000),
+        });
+        const response = await check.json().catch(() => null);
+        if (!check.ok || response?.status !== 1) {
+          return json(res, { error: 'Mixpanel did not accept that Project Token. Check the token and try again.' }, 400);
+        }
+      } catch {
+        return json(res, { error: 'Could not verify the Project Token with Mixpanel. Try again.' }, 502);
+      }
+      await setSetting(mixpanelSettingKey(user.id), projectToken);
+      return json(res, { ok: true, connected: true });
+    }
+    return json(res, { error: 'Method not allowed' }, 405);
   }
 
   if (req.method === 'POST' && url.pathname === '/api/auth/logout') {
@@ -7022,7 +7110,7 @@ async function handleRequest(req, res) {
       });
     }
     try {
-      const { zipName, zipPath } = await buildOutputZip(outDir);
+      const { zipName, zipPath } = await buildOutputZip(outDir, { userId: zipUser.id });
       return json(res, { ok: true, zipPath, zipName, folder: OUTPUT_DIR });
     } catch(err) {
       const message = err?.message || 'ZIP export failed';
@@ -7114,7 +7202,7 @@ async function handleRequest(req, res) {
     if (!outDir) return json(res, { error: 'Invalid output folder' }, 400);
     if (!await canUseCloneOutput(dlUser, outDir)) return json(res, { error: 'Not found' }, 404);
     try {
-      const { zipName, zipPath } = await buildOutputZip(outDir);
+      const { zipName, zipPath } = await buildOutputZip(outDir, { userId: dlUser.id });
       const zipSize = assertValidZipFile(zipPath);
       // Large ZIPs leave via signed Storage URLs (single object or chunked parts).
       if (IS_SERVERLESS) {
@@ -7511,6 +7599,7 @@ async function handleRequest(req, res) {
             console.warn(`[github/push] regenerateCloneProject failed, pushing captured output: ${regenErr?.message || regenErr}`);
           }
         }
+        injectMixpanelIntoClone(materialized.dir, (await getSetting(mixpanelSettingKey(ghUser.id)))?.value || '');
         const prefix = cleanGitPath(targetPath);
         const files = listOutputFiles(materialized.dir).filter((f) => {
           // GitHub rejects some path shapes; skip junk that breaks the whole commit.
@@ -8118,6 +8207,7 @@ async function handleRequest(req, res) {
       'landing_view', 'signup_view', 'onboarding_started', 'onboarding_completed',
       'paywall_viewed', 'checkout_started', 'purchase_view', 'downsell_viewed',
       'onboarding_question_1', 'onboarding_question_2', 'onboarding_question_3',
+      'page_view', 'clone_started',
       // older names, still accepted so history keeps reading
       'onboarding', 'paywall_view',
     ]);
@@ -9483,6 +9573,7 @@ async function handleRequest(req, res) {
     let materialized = null;
     try {
       materialized = await materializeCloneOutput(outDir);
+      injectMixpanelIntoClone(materialized.dir, (await getSetting(mixpanelSettingKey(deployUser.id)))?.value || '');
       mkdirSync(deployTmp, { recursive: true });
       const routeMapPath = join(materialized.dir, 'route-map.json');
       const capturedPagesDir = join(materialized.dir, 'captured-pages');

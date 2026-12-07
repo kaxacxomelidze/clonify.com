@@ -15,6 +15,7 @@ import { SiteNotFound } from "@/components/site/not-found";
 import { AuthProvider } from "@/hooks/use-auth";
 import { Toaster } from "@/components/ui/sonner";
 import { captureAffiliateCode } from "@/lib/affiliate";
+import { track } from "@/lib/api";
 
 import appCss from "../styles.css?url";
 import { SmoothScroll } from "../components/smooth-scroll";
@@ -124,10 +125,15 @@ function RootShell({ children }: { children: ReactNode }) {
 
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
+  const pathname = useRouterState({ select: (state) => state.location.pathname });
 
   useEffect(() => {
     captureAffiliateCode();
   }, []);
+
+  useEffect(() => {
+    track("page_view", { source: "clonyfy_app", pathname }, false);
+  }, [pathname]);
 
   return (
     <QueryClientProvider client={queryClient}>
