@@ -115,6 +115,11 @@ const ASSET_EXTS = new Set([
   '.css', '.js', '.mjs', '.png', '.jpg', '.jpeg', '.gif', '.svg',
   '.webp', '.ico', '.woff', '.woff2', '.ttf', '.eot', '.otf', '.avif',
   '.mp4', '.webm', '.ogg', '.mp3', '.wav', '.pdf', '.json',
+  // Files WebGL / animation runtimes fetch() themselves (Three.js models and textures,
+  // Spline scenes, Rive, Lottie, wasm decoders). Not saved before, so 3D heroes stayed
+  // empty in the preview: the original CDN refuses the preview origin (CORS).
+  '.glb', '.gltf', '.bin', '.hdr', '.exr', '.ktx', '.ktx2', '.basis', '.drc', '.wasm',
+  '.splinecode', '.riv', '.lottie', '.usdz', '.fbx', '.obj', '.mtl', '.m4a', '.aac',
 ]);
 
 const SKIP_ASSET_PATTERNS = [
@@ -1338,6 +1343,8 @@ export async function capturePage(
       || contentType.startsWith('font/')
       || contentType.startsWith('video/')
       || contentType.startsWith('audio/')
+      || contentType.startsWith('model/')
+      || contentType.includes('application/wasm')
       || contentType.startsWith('text/css')
       || contentType.includes('javascript');
     const isJson = contentType.includes('application/json');
@@ -1935,13 +1942,38 @@ export async function capturePage(
       }
     }
     const carouselClicks = IS_FAST ? 3 : 8;
+    const nextClicks = new Map<ReturnType<Page['locator']>, number>();
     for (let i = 0; i < carouselClicks; i++) {
       for (const btn of carouselButtons) {
         try {
           await btn.click({ timeout: 1500, force: true, noWaitAfter: true });
+          nextClicks.set(btn, (nextClicks.get(btn) || 0) + 1);
           await page.waitForTimeout(IS_FAST ? 200 : 400);
         } catch { /* best-effort */ }
       }
+    }
+    // The "next" clicks only load the other slides' media: step each slider back with its
+    // own "previous" control, or the snapshot froze slide 8 (another flavour / scene than
+    // the page shows on load — ciaokombucha.com's hero).
+    for (const [btn, count] of nextClicks) {
+      const prevHandle = await btn.evaluateHandle((next: Element) => {
+        const PREV = 'button[aria-label*="prev" i],button[name="previous"],button[name="prev"],[data-slider-prev],.slider-button--prev,[class*="prev"]:not([class*="preview"])';
+        let scope: Element | null = next.parentElement;
+        for (let depth = 0; scope && depth < 5; depth++, scope = scope.parentElement) {
+          const found = Array.from(scope.querySelectorAll(PREV)).find((el) => el !== next && !el.contains(next) && !next.contains(el));
+          if (found) return found;
+        }
+        return null;
+      }).catch(() => null);
+      const prev = prevHandle?.asElement();
+      if (!prev) continue;
+      for (let i = 0; i < count; i++) {
+        try {
+          await prev.click({ timeout: 1500, force: true, noWaitAfter: true });
+          await page.waitForTimeout(IS_FAST ? 200 : 400);
+        } catch { break; }
+      }
+      await prevHandle?.dispose().catch(() => {});
     }
 
     if (clickTargets.length > 0) {

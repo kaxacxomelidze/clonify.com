@@ -2109,6 +2109,15 @@ function previewMirrorTarget(req) {
   return fromParams(new URLSearchParams(raw));
 }
 
+/**
+ * The preview serves captured copies of the site's CSS/JS (url() rewritten, CDN mirrored),
+ * so their bytes never match the original `integrity` hashes: the browser then refused the
+ * main stylesheet (every Webflow site ships one with SRI) and the page sat on its loader.
+ */
+function stripSubresourceIntegrity(html) {
+  return String(html || '').replace(/<(link|script)\b[^>]*>/gi, (tag) => tag.replace(/\s+integrity\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, ''));
+}
+
 /** The original server HTML with only what an interactive preview needs added. */
 function renderLivePreviewHtml(html, outDir, { routes = [], livePath = '/', targetOrigin = '', aliasHosts = [] } = {}) {
   const path = String(livePath || '/').split(/[?#]/)[0].replace(/\.html?$/i, '') || '/';
@@ -2117,7 +2126,7 @@ function renderLivePreviewHtml(html, outDir, { routes = [], livePath = '/', targ
   const flag = '<script data-clonyfy-live-scripts>window.__clonyfyLiveScripts=true;'
     + `try{var q=new URLSearchParams(location.search);q.set("route",${JSON.stringify(path)});`
     + `history.replaceState(history.state,"",${JSON.stringify(path)}+"?"+q.toString()+location.hash)}catch(e){}</script>`;
-  let out = String(html || '');
+  let out = stripSubresourceIntegrity(String(html || ''));
   out = /<head[^>]*>/i.test(out) ? out.replace(/<head[^>]*>/i, (m) => `${m}${flag}`) : flag + out;
   // Link clicks to captured pages load them as previews; everything else is the site's.
   return injectBeforeBodyEnd(out, previewNavigationPatch(outDir, targetOrigin, routes, aliasHosts));
@@ -2158,6 +2167,20 @@ function contentTypeForPath(filePath) {
     '.mp4': 'video/mp4',
     '.webm': 'video/webm',
     '.avif': 'image/avif',
+    // Module scripts and wasm are refused by the browser under the wrong type.
+    '.mjs': 'application/javascript',
+    '.wasm': 'application/wasm',
+    '.otf': 'font/otf',
+    '.glb': 'model/gltf-binary',
+    '.gltf': 'model/gltf+json',
+    '.mp3': 'audio/mpeg',
+    '.m4a': 'audio/mp4',
+    '.ogg': 'audio/ogg',
+    '.wav': 'audio/wav',
+    '.mov': 'video/quicktime',
+    '.txt': 'text/plain; charset=utf-8',
+    '.xml': 'application/xml',
+    '.pdf': 'application/pdf',
   }[ext] || 'application/octet-stream';
 }
 
@@ -5079,6 +5102,8 @@ function contentSecurityPolicyForPath(pathname) {
       "style-src 'self' 'unsafe-inline' fonts.googleapis.com https:",
       "font-src 'self' fonts.gstatic.com data: https:",
       "img-src 'self' data: blob: https:",
+      // Background / hero videos the site streams from its CDN (not every video is captured).
+      "media-src 'self' data: blob: https:",
       "connect-src 'self' https: wss:",
       "frame-src 'self' https: blob: data: about:",
       `frame-ancestors ${frameAncestors}`,
