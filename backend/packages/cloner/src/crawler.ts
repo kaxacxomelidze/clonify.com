@@ -7,7 +7,7 @@ import mime from 'mime-types';
 import { capturePage, extractCssUrls } from './capture.js';
 import { logger } from './logger.js';
 import { safeFetch } from './ssrfGuard.js';
-import { normalizePageUrl } from './pageUrls.js';
+import { normalizePageUrl, trailingSlashVariant } from './pageUrls.js';
 import {
   dominantLocalePrefix,
   isLocaleOnlyPath,
@@ -899,6 +899,14 @@ export async function crawl(
     }
   };
 
+  // Pages linked as `/dir/` are keyed without the slash but must be opened with it:
+  // relative asset URLs resolve against the directory (see CaptureHooks.navUrl).
+  const slashUrls = new Map<string, string>();
+  const rememberSlashUrl = (raw: string, clean: string) => {
+    if (slashUrls.has(clean)) return;
+    const slashed = trailingSlashVariant(raw, clean);
+    if (slashed) slashUrls.set(clean, slashed);
+  };
   // Links turned away while the page budget was full. A page that then fails (a login
   // redirect, a timeout) gives its slot back; the next waiting link takes it, so a
   // 40-page clone captures 40 pages instead of 40 minus every page that failed.
@@ -915,6 +923,7 @@ export async function crawl(
   const enqueue = (url: string, currentDepth: number, fromNav = false) => {
     const clean = normalizePageUrl(url);
     if (!clean) return;
+    rememberSlashUrl(url, clean);
     try { if (new URL(clean).origin !== origin) return; } catch { return; }
     if (selected) {
       if (!selected.has(clean)) return;
@@ -1005,6 +1014,7 @@ export async function crawl(
         // The capture sizes its optional steps (animations, menus) to the time it has left.
         const capturePromise = capturePage(context, clean, assetsDir, {
           ...hooks,
+          ...(slashUrls.has(clean) ? { navUrl: slashUrls.get(clean) } : {}),
           deadline: Date.now() + captureTimeout,
           ...(hooks.aliasHosts ? { siteLinkResolver: (link: string) => hooks.aliasHosts!.toSiteUrl(link) } : {}),
         });
@@ -1107,6 +1117,7 @@ export async function crawl(
                 await pinContext(context);
                 const retry = await capturePage(context, clean, assetsDir, {
                   ...hooks,
+                  ...(slashUrls.has(clean) ? { navUrl: slashUrls.get(clean) } : {}),
                   ...(hooks.aliasHosts ? { siteLinkResolver: (link: string) => hooks.aliasHosts!.toSiteUrl(link) } : {}),
                 });
                 records.push(retry.record);

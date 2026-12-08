@@ -39,6 +39,10 @@ const MIN_CONTENT_RATIO = 0.6;
 const MAX_PAGES = 8;
 const SETTLE_MS = 6000;
 const VIEWPORT = { width: 1440, height: 900 };
+/** Pages checked at once, per-page cap and the whole check's cap. */
+const PARALLEL = 3;
+const PAGE_BUDGET_MS = 45_000;
+const TOTAL_BUDGET_MS = 120_000;
 
 export async function choosePreviewModes(
   pages: LiveCheckPage[],
@@ -74,8 +78,33 @@ export async function choosePreviewModes(
   }
 
   try {
-    const scorer = await browser.newPage();
-    for (const page of candidates) {
+    // Pages are checked a few at a time under one overall budget: heavy pages (WebGL,
+    // endless video streams) used to take minutes each, one after another. A page that
+    // runs out of time keeps the interactive default, like a failed check.
+    const budgetEnds = Date.now() + TOTAL_BUDGET_MS;
+    const queue = [...candidates];
+    const worker = async () => {
+      const scorer = await browser.newPage();
+      try {
+        for (let page = queue.shift(); page; page = queue.shift()) {
+          const left = budgetEnds - Date.now();
+          if (left < 5_000) {
+            logger.debug(`  [PREVIEW MODE] ${page.url}: out of time, keeping interactive`);
+            continue;
+          }
+          await withTimeout(checkPage(page, scorer), Math.min(PAGE_BUDGET_MS, left), page.url);
+        }
+      } finally {
+        await scorer.close().catch(() => {});
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(PARALLEL, candidates.length) }, worker));
+  } finally {
+    await browser.close().catch(() => {});
+  }
+  return result;
+
+  async function checkPage(page: LiveCheckPage, scorer: any): Promise<void> {
       try {
         const live = await render(browser, page, files, true);
         const offline = await render(browser, page, files, false);
@@ -93,11 +122,18 @@ export async function choosePreviewModes(
       } catch (err) {
         logger.debug(`  [PREVIEW MODE] ${page.url}: check failed, keeping interactive: ${(err as Error).message}`);
       }
-    }
-  } finally {
-    await browser.close().catch(() => {});
   }
-  return result;
+}
+
+function withTimeout(work: Promise<void>, ms: number, url: string): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<void>((resolve) => {
+    timer = setTimeout(() => {
+      logger.debug(`  [PREVIEW MODE] ${url}: check took over ${Math.round(ms / 1000)}s, keeping interactive`);
+      resolve();
+    }, ms);
+  });
+  return Promise.race([work.catch(() => {}), timeout]).finally(() => clearTimeout(timer));
 }
 
 async function render(
@@ -124,7 +160,10 @@ async function render(
       if (!withScripts || url.startsWith(origin)) { await route.abort(); return; }
       await route.continue();
     });
-    await tab.goto(page.url, { waitUntil: 'load', timeout: 30_000 }).catch(() => {});
+    // Wait for the document, then a bounded time for `load`: endless media streams and
+    // WebGL scenes never fire it, and each wait used to burn the full 30s.
+    await tab.goto(page.url, { waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {});
+    await tab.waitForLoadState('load', { timeout: 8_000 }).catch(() => {});
     await tab.waitForTimeout(withScripts ? SETTLE_MS : 1500);
     const errorScreen = await tab.evaluate(() => {
       const text = (document.body?.innerText || '').replace(/\s+/g, ' ').trim();

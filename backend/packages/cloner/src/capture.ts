@@ -7,7 +7,7 @@ import type { BrowserContext, Page, Route } from 'playwright-core';
 import type { ArtifactWrittenEvent, AssetEntry, NetworkEntry, PageRecord } from './types.js';
 import { logger } from './logger.js';
 import { isPublicUrl, safeFetch } from './ssrfGuard.js';
-import { normalizePageUrl } from './pageUrls.js';
+import { normalizePageUrl, trailingSlashVariant } from './pageUrls.js';
 import {
   IS_FAST_CLONE,
   reserveServerlessAssetBytes,
@@ -237,7 +237,7 @@ const ROUTE_FETCH_TIMEOUT = IS_FAST ? 8_000 : 15_000;
 const NATIVE_LOAD_TYPES = new Set(['image', 'font', 'media', 'script']);
 
 /** Re-navigate if interaction recording / clicks drifted away from the requested page. */
-async function restoreRequestedUrl(page: Page, pageUrl: string, reason: string): Promise<boolean> {
+async function restoreRequestedUrl(page: Page, pageUrl: string, reason: string, navUrl = pageUrl): Promise<boolean> {
   const wanted = pathnameOfUrl(pageUrl);
   let current = '';
   try { current = pathnameOfUrl(page.url()); } catch { current = ''; }
@@ -248,7 +248,7 @@ async function restoreRequestedUrl(page: Page, pageUrl: string, reason: string):
   // to the plain-HTML fallback. One retry covers a transient network stall.
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
-      await page.goto(pageUrl, { waitUntil: 'domcontentloaded', timeout: NAVIGATION_TIMEOUT });
+      await page.goto(navUrl, { waitUntil: 'domcontentloaded', timeout: NAVIGATION_TIMEOUT });
       await page.waitForLoadState('load', { timeout: IS_FAST ? 8_000 : 15_000 }).catch(() => {});
       await page.waitForLoadState('networkidle', { timeout: IS_FAST ? 4_000 : 10_000 }).catch(() => {});
       return pathnamesMatch(wanted, pathnameOfUrl(page.url()));
@@ -613,6 +613,17 @@ async function settleStateLayers({ carouselSkip }: { carouselSkip: string }): Pr
     el.style.setProperty('visibility', 'hidden');
     marked++;
   };
+  const isLayeredScene = (layers: HTMLElement[]): boolean => {
+    const vw = Math.max(1, window.innerWidth);
+    const vh = Math.max(1, window.innerHeight);
+    const big = layers.filter((el) => {
+      const r = el.getBoundingClientRect();
+      return r.width >= vw * 0.6 && r.height >= vh * 0.5;
+    });
+    if (big.length < 2) return false;
+    const sets = layers.map((el) => new Set(String(el.getAttribute('class') || '').split(/\s+/).filter((t) => t && !t.startsWith('clonyfy-'))));
+    return ![...sets[0]].some((t) => sets.every((set) => set.has(t)));
+  };
   const opacityOf = (el: Element, cs: CSSStyleDeclaration) => (cs.visibility === 'hidden' ? 0 : parseFloat(cs.opacity) || 0);
   const skipped = (el: Element) => !!el.closest(SKIP) || !!el.closest(carouselSkip);
 
@@ -642,6 +653,9 @@ async function settleStateLayers({ carouselSkip }: { carouselSkip: string }): Pr
       }
       if (group.length < 2) continue;
       group.forEach((g) => used.add(g.el));
+      // A full-screen scene of distinct layers (background, 3D canvas, headline) is one
+      // composition, not alternate states — hiding all but one blanked the hero.
+      if (isLayeredScene(group.map((g) => g.el))) continue;
       // Only stacks that are actually switching states (one member not fully shown).
       if (group.every((g) => g.op >= 0.99)) continue;
       const winner = group.reduce((best, g) => (g.op > best.op ? g : best), group[0]);
@@ -887,6 +901,12 @@ export interface CaptureHooks {
   /** When the crawler gives up on this page (ms timestamp); optional steps fit inside it. */
   deadline?: number;
   /**
+   * The address to open when it differs from the page's key only by a trailing slash
+   * (`/choicy/` vs `/choicy`). Relative asset URLs resolve against the directory, and
+   * servers that answer both forms without a redirect broke every CSS/image on `/choicy`.
+   */
+  navUrl?: string;
+  /**
    * Maps a link on another host of the same site to the site's own URL when that host
    * is an alias (shop.nuts.com/x → 301 nuts.com/x); null for any other host.
    */
@@ -940,6 +960,7 @@ export async function capturePage(
   // animations, nav menus) take what fits and keep partial results, so a slow site
   // never loses the whole page to one slow step.
   const deadline = hooks.deadline ?? Date.now() + 150_000;
+  const navUrl = hooks.navUrl || pageUrl;
   const stepBudget = (want: number, reserve: number) => Math.max(0, Math.min(want, deadline - Date.now() - reserve));
   const deepMedia = pageNeedsDeepMediaCapture(pageUrl);
   // Marketing/deep pages need deeper scroll even on hosted fast clones.
@@ -1466,7 +1487,12 @@ export async function capturePage(
   logger.debug(`  [NAV] -> ${pageUrl}`);
   let serverHtml = '';
   try {
-    const mainResponse = await page.goto(pageUrl, { waitUntil: 'load', timeout: NAVIGATION_TIMEOUT });
+    // Document first, then a bounded wait for `load`: endless media streams and WebGL
+    // scenes never fire it, and waiting the whole navigation timeout cost 30s a page and
+    // skipped the status / bot / route checks below.
+    const mainResponse = await page.goto(navUrl, { waitUntil: 'domcontentloaded', timeout: NAVIGATION_TIMEOUT });
+    const loadFired = await page.waitForLoadState('load', { timeout: IS_FAST ? 8_000 : 12_000 })
+      .then(() => true, () => false);
     try { serverHtml = (await mainResponse?.text()) || ''; } catch { /* body unavailable */ }
     const status = mainResponse?.status();
     if (status && mainResponse) {
@@ -1476,14 +1502,15 @@ export async function capturePage(
     if (status && status >= 400) {
       throw new Error(`HTTP ${status}`);
     }
-    logger.debug(`  [NAV] load fired for ${pageUrl}`);
+    logger.debug(`  [NAV] ${loadFired ? 'load fired' : 'load still pending, continuing'} for ${pageUrl}`);
     // Soft client redirects (marketing → home) must not be frozen under the requested route.
-    if (!(await restoreRequestedUrl(page, pageUrl, 'after initial navigation'))) {
+    if (!(await restoreRequestedUrl(page, pageUrl, 'after initial navigation', navUrl))) {
       throw new Error(`Navigated away from ${pathnameOfUrl(pageUrl)} (landed on ${pathnameOfUrl(page.url())})`);
     }
     // Wait for networkidle - aborted beacon patterns above help this settle quickly
+    // A page that never fired `load` keeps its network busy too — don't wait it out twice.
     await page.waitForLoadState('networkidle', {
-      timeout: deepMedia ? (IS_FAST ? 10_000 : 15_000) : (IS_FAST ? 5_000 : 15_000),
+      timeout: !loadFired ? 3_000 : deepMedia ? (IS_FAST ? 10_000 : 15_000) : (IS_FAST ? 5_000 : 15_000),
     }).catch(() => {});
     logger.debug(`  [NAV] networkidle settled for ${pageUrl}`);
   } catch (err: unknown) {
@@ -1954,7 +1981,7 @@ export async function capturePage(
     });
   } catch { /* interaction pass is best-effort */ }
 
-  if (!(await restoreRequestedUrl(page, pageUrl, 'after interaction pass'))) {
+  if (!(await restoreRequestedUrl(page, pageUrl, 'after interaction pass', navUrl))) {
     throw new Error(`Interaction pass navigated away from ${pathnameOfUrl(pageUrl)}`);
   }
 
@@ -2022,7 +2049,7 @@ export async function capturePage(
   if ((!IS_FAST || deepMedia) && cmsJsonStubs.size > 0) {
     logger.debug(`  [TWO-PASS] ${cmsJsonStubs.size} CMS JSON stub(s) detected; reloading for clean snapshot`);
     try {
-      await page.goto(pageUrl, { waitUntil: 'load', timeout: NAVIGATION_TIMEOUT });
+      await page.goto(navUrl, { waitUntil: 'load', timeout: NAVIGATION_TIMEOUT });
       await page.waitForLoadState('networkidle', { timeout: 12_000 }).catch(() => {});
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -2798,7 +2825,7 @@ export async function capturePage(
     new Promise<string>((resolve) => setTimeout(() => resolve(''), ixBudget + 30_000)),
   ]).catch(() => '');
 
-  if (!(await restoreRequestedUrl(page, pageUrl, 'after nav interaction recording'))) {
+  if (!(await restoreRequestedUrl(page, pageUrl, 'after nav interaction recording', navUrl))) {
     throw new Error(`Nav recording navigated away from ${pathnameOfUrl(pageUrl)}`);
   }
 
@@ -2950,7 +2977,7 @@ export async function capturePage(
     const isAppError = await page.evaluate(isFrameworkErrorPageInDocument);
     if (isAppError) {
       logger.warn(`  [APP ERROR] ${pageUrl} looks like a framework error boundary; reloading and re-snapshotting`);
-      await page.goto(pageUrl, { waitUntil: 'domcontentloaded', timeout: IS_FAST ? 20_000 : 45_000 }).catch(() => {});
+      await page.goto(navUrl, { waitUntil: 'domcontentloaded', timeout: IS_FAST ? 20_000 : 45_000 }).catch(() => {});
       await page.waitForLoadState('networkidle', { timeout: IS_FAST ? 4_000 : 12_000 }).catch(() => {});
       await page.waitForTimeout(IS_FAST ? 800 : 2000);
       const retryHtml = await page.content();
@@ -2976,7 +3003,7 @@ export async function capturePage(
     logger.warn(`  [SHELL] ${pageUrl} looks like an unhydrated SPA shell; waiting and re-snapshotting`);
     await page.waitForTimeout(IS_FAST ? 1_000 : 2_500);
     await page.waitForLoadState('networkidle', { timeout: IS_FAST ? 3_000 : 8_000 }).catch(() => {});
-    await restoreRequestedUrl(page, pageUrl, 'before shell re-snapshot');
+    await restoreRequestedUrl(page, pageUrl, 'before shell re-snapshot', navUrl);
     const retryShell = await page.content();
     if (!isThinSpaShell(retryShell)) {
       finalHtml = retryShell;
@@ -3079,11 +3106,20 @@ export async function capturePage(
     logger.debug(`  [LINKS WARN] ${(err as Error).message}`);
     return { links: [] as string[], navLinks: [] as string[], foreign: [] as string[], foreignNav: [] as string[] };
   });
+  // Relative links resolve against the address actually opened (`/choicy/`), and a
+  // directory link keeps its slash so the crawler opens it the same way (navUrl).
+  const keepSlash = (link: string) => {
+    const clean = normalizePageUrl(link, navUrl);
+    if (!clean) return null;
+    let abs = link;
+    try { abs = new URL(link, navUrl).href; } catch { /* keep raw */ }
+    return trailingSlashVariant(abs, clean) || clean;
+  };
   const links = linkData.links
-    .map((link) => normalizePageUrl(link, pageUrl))
+    .map(keepSlash)
     .filter((link): link is string => !!link && new URL(link).origin === origin);
   const navLinks = linkData.navLinks
-    .map((link) => normalizePageUrl(link, pageUrl))
+    .map(keepSlash)
     .filter((link): link is string => !!link && new URL(link).origin === origin);
   // The same site under an alias host (nuts.com links its menus to shop.nuts.com, which
   // redirects to nuts.com): crawl those pages as the site's own.

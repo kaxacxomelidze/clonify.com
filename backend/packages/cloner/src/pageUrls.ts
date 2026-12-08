@@ -95,3 +95,21 @@ export function normalizePageUrl(input: string, baseUrl?: string): string | null
 export function isLikelyPageUrl(input: string, baseUrl?: string): boolean {
   return normalizePageUrl(input, baseUrl) !== null;
 }
+
+/**
+ * `clean` with the trailing slash `raw` had (`/choicy/?x=1` → `/choicy/?x=1` for the key
+ * `/choicy?x=1`), or null when `raw` had none. normalizePageUrl drops the slash so both
+ * forms dedupe to one page, but the browser must open the slashed address.
+ */
+export function trailingSlashVariant(raw: string, clean: string): string | null {
+  try {
+    const r = new URL(decodeHtmlAttr(String(raw || '').trim()), clean);
+    const c = new URL(clean);
+    if (c.pathname === '/' || c.pathname.endsWith('/')) return null;
+    if (r.origin !== c.origin || r.pathname !== `${c.pathname}/`) return null;
+    c.pathname = `${c.pathname}/`;
+    return c.href;
+  } catch {
+    return null;
+  }
+}

@@ -277,6 +277,23 @@ function hideInactiveLayer(el, active, opts = {}) {
   }
 }
 
+/**
+ * A full-screen scene of stacked layers with their own roles (background, shadow, 3D
+ * canvas, headline) is one composition, not slides — slides repeat a shared class.
+ */
+function isLayeredScene(layers) {
+  if (layers.length < 2) return false;
+  const vw = Math.max(1, window.innerWidth);
+  const vh = Math.max(1, window.innerHeight);
+  const big = layers.filter((el) => {
+    const r = el.getBoundingClientRect();
+    return r.width >= vw * 0.6 && r.height >= vh * 0.5;
+  });
+  if (big.length < 2) return false;
+  const sets = layers.map((el) => new Set(String(el.getAttribute('class') || '').split(/\s+/).filter((t) => t && !t.startsWith('clonyfy-'))));
+  return ![...sets[0]].some((t) => sets.every((set) => set.has(t)));
+}
+
 function collapseStack(candidates, seen) {
   // Only the layers actually stacked on one another are alternatives. A sibling in normal
   // flow (a product-demo card: its header above two stacked
@@ -284,6 +301,7 @@ function collapseStack(candidates, seen) {
   const rects = candidates.map((el) => el.getBoundingClientRect());
   const layers = candidates.filter((el, i) => candidates.some((other, j) => j !== i && elementsOverlapHeavily(el, other)));
   if (layers.length < 2) return;
+  if (isLayeredScene(layers)) return;
   // Layers moved by the recorded scroll animation (stacked cards, step panels) overlap by
   // design — they are not carousel slides; hiding them would break the animation.
   if (layers.some((el) => el.closest('[data-clonyfy-st],[data-clonyfy-sr]') || el.querySelector('[data-clonyfy-st]'))) return;
@@ -631,6 +649,24 @@ function browserCarouselFixRuntime() {
       el.style.setProperty('transform', 'none', 'important');
     }
   }
+  function layeredScene(layers) {
+    if (layers.length < 2) return false;
+    var vw = Math.max(1, window.innerWidth), vh = Math.max(1, window.innerHeight);
+    var big = 0;
+    for (var b = 0; b < layers.length; b++) {
+      var r = layers[b].getBoundingClientRect();
+      if (r.width >= vw * 0.6 && r.height >= vh * 0.5) big++;
+    }
+    if (big < 2) return false;
+    var toks = function (el) { return String(el.getAttribute('class') || '').split(/\s+/).filter(function (t) { return t && t.indexOf('clonyfy-') !== 0; }); };
+    var first = toks(layers[0]);
+    for (var t = 0; t < first.length; t++) {
+      var all = true;
+      for (var k = 1; k < layers.length; k++) if (toks(layers[k]).indexOf(first[t]) < 0) { all = false; break; }
+      if (all) return false;
+    }
+    return true;
+  }
   function collapse(candidates, seen) {
     // Only layers stacked on one another are alternatives (an in-flow header above two
     // stacked screens is not — counting it hid both screens of a demo card).
@@ -639,6 +675,7 @@ function browserCarouselFixRuntime() {
       return rects.some(function (r, j) { return j !== i && elOverlap(candidates[i], candidates[j]); });
     });
     if (layers.length < 2) return;
+    if (layeredScene(layers)) return;
     // Layers moved by the recorded scroll animation (stacked cards, step panels) overlap by
     // design — they are not carousel slides; hiding them would break the animation.
     for (var g = 0; g < layers.length; g++) {

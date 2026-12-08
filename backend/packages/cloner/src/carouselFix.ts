@@ -313,12 +313,35 @@ export function normalizeAllMotionStacksInDocument(): void {
     });
   }
 
+  /**
+   * A full-screen scene built from stacked layers (background image, shadow, 3D canvas,
+   * headline: `.back-screen` / `.middle-screen` / `.front-screen`) is one composition,
+   * not slides. Slides and alternate states repeat one class (`.slide`, `.state`); scene
+   * layers each have their own role. Collapsing such a stack left the hero blank.
+   */
+  function isLayeredScene(layers: Element[]): boolean {
+    if (layers.length < 2) return false;
+    const vw = Math.max(1, window.innerWidth);
+    const vh = Math.max(1, window.innerHeight);
+    const big = layers.filter((el) => {
+      const r = el.getBoundingClientRect();
+      return r.width >= vw * 0.6 && r.height >= vh * 0.5;
+    });
+    if (big.length < 2) return false;
+    const tokens = (el: Element) => new Set(String(el.getAttribute('class') || '').split(/\s+/).filter((t) => t && !t.startsWith('clonyfy-')));
+    const sets = layers.map(tokens);
+    // A class every layer shares → repeated items (slides/states).
+    const shared = [...sets[0]].some((t) => sets.every((set) => set.has(t)));
+    return !shared;
+  }
+
   function collapseStack(candidates: Element[], seen: Set<Element>): void {
     // Only the layers actually stacked on one another are alternatives. A sibling in normal
     // flow (a product-demo card: its header above two stacked
     // screens) is not — counting it let it win, and both real screens were hidden.
     const layers = candidates.filter((el, i) => candidates.some((other, j) => j !== i && elementsOverlapHeavily(el, other)));
     if (layers.length < 2) return;
+    if (isLayeredScene(layers)) return;
     // Layers moved by the recorded scroll animation (stacked cards, step panels) overlap by
     // design — they are not carousel slides; hiding them would break the animation.
     if (layers.some((el) => el.closest('[data-clonyfy-st],[data-clonyfy-sr]') || el.querySelector('[data-clonyfy-st]'))) return;

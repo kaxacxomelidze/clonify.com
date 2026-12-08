@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { normalizePageUrl } from '../pageUrls.js';
+import { normalizePageUrl, trailingSlashVariant } from '../pageUrls.js';
 import { createQueryVariantLimiter } from '../crawler.js';
 
 describe('normalizePageUrl crawler-trap hardening', () => {
@@ -52,5 +52,25 @@ describe('findScriptBuiltContainers', () => {
   it('ignores pages without inline scripts', async () => {
     const { findScriptBuiltContainers } = await import('../capture.js');
     expect(findScriptBuiltContainers('<div id="a"></div><script src="a.js"></script>')).toEqual([]);
+  });
+});
+
+describe('trailingSlashVariant', () => {
+  it('returns the slashed address for a directory link (relative assets resolve against it)', () => {
+    const raw = 'https://html.themexriver.com/choicy/?storefront=envato-elements';
+    const clean = normalizePageUrl(raw)!;
+    expect(clean).toBe('https://html.themexriver.com/choicy?storefront=envato-elements');
+    expect(trailingSlashVariant(raw, clean)).toBe(raw);
+  });
+
+  it('resolves relative links against the page', () => {
+    const clean = normalizePageUrl('/docs/', 'https://a.com/x/')!;
+    expect(trailingSlashVariant('/docs/', clean)).toBe('https://a.com/docs/');
+  });
+
+  it('is null when the link had no trailing slash, or for the root', () => {
+    expect(trailingSlashVariant('https://a.com/about', 'https://a.com/about')).toBeNull();
+    expect(trailingSlashVariant('https://a.com/', 'https://a.com/')).toBeNull();
+    expect(trailingSlashVariant('https://b.com/about/', 'https://a.com/about')).toBeNull();
   });
 });
