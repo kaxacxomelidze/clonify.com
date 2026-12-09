@@ -2927,7 +2927,11 @@ export async function capturePage(
         const looksGraphic = /lottie|graphic|animation|bento|hero.?media|visual|illustration|rive|spline|canvas|globe|scene/i.test(cls)
           || /lottie|graphic|animation/i.test(el.id || '');
         // Large empty painted boxes also count (background-only heroes).
-        const hasBg = /url\(|gradient/i.test(cs.backgroundImage) || (cs.backgroundColor && cs.backgroundColor !== 'rgba(0, 0, 0, 0)' && cs.backgroundColor !== 'transparent');
+        // Only image backgrounds: a box painted by CSS alone (gradient / colour) renders
+        // the same from the saved CSS, while its screenshot bakes in whatever overlaps
+        // it — rotated colour bands came out as a slice of the page header
+        // (ciaokombucha /fabrication).
+        const hasBg = /url\(/i.test(cs.backgroundImage);
         if (!looksGraphic && !(hasBg && rect.height >= 180 && text.length < 8)) continue;
         // Prefer leaf-ish shells: not wrapping the whole page.
         if (el.querySelectorAll('div').length > 12) continue;
@@ -3182,6 +3186,45 @@ export async function capturePage(
       host.prepend(tpl);
     }
   }).catch((err) => logger.debug(`  [CSSOM BAKE WARN] ${(err as Error).message}`));
+  // Script-built DOM may put block elements inside <p> (SplitText / Splitting.js wrap
+  // each line of a paragraph in a <div>). The DOM allows it, but the HTML parser closes
+  // the <p> at the first such tag: the saved page showed an empty paragraph and its
+  // lines unstyled outside it (ciaokombucha /fabrication). Re-tag those blocks as spans.
+  await page.evaluate(() => {
+    const SAFE = /^(DIV|SECTION|ARTICLE|ASIDE|HEADER|FOOTER|NAV|MAIN|FIGURE|FIGCAPTION|ADDRESS|HGROUP)$/;
+    const BREAKS = 'address,article,aside,blockquote,details,dialog,div,dl,fieldset,figcaption,figure,footer,form,h1,h2,h3,h4,h5,h6,header,hgroup,hr,main,menu,nav,ol,p,pre,section,table,ul';
+    let fixed = 0;
+    for (const p of Array.from(document.querySelectorAll('p'))) {
+      const inner = Array.from(p.querySelectorAll(BREAKS));
+      if (!inner.length) continue;
+      if (inner.every((el) => SAFE.test(el.tagName))) {
+        // Deepest first so replaced parents carry already-fixed children.
+        for (const el of inner.reverse()) {
+          const span = document.createElement('span');
+          for (const a of Array.from(el.attributes)) span.setAttribute(a.name, a.value);
+          span.setAttribute('data-clonyfy-tag', el.tagName.toLowerCase());
+          while (el.firstChild) span.appendChild(el.firstChild);
+          el.replaceWith(span);
+          fixed++;
+        }
+      } else {
+        // Lists / tables / headings keep their own tag; the paragraph becomes a div.
+        const div = document.createElement('div');
+        for (const a of Array.from(p.attributes)) div.setAttribute(a.name, a.value);
+        div.setAttribute('data-clonyfy-tag', 'p');
+        while (p.firstChild) div.appendChild(p.firstChild);
+        p.replaceWith(div);
+        fixed++;
+      }
+    }
+    if (fixed && !document.getElementById('clonyfy-p-nesting')) {
+      // Zero specificity: the site's own class rules still decide display / margins.
+      const style = document.createElement('style');
+      style.id = 'clonyfy-p-nesting';
+      style.textContent = ':where(span[data-clonyfy-tag]){display:block}:where(div[data-clonyfy-tag="p"]){margin-block:1em}';
+      document.head.prepend(style);
+    }
+  }).catch((err) => logger.debug(`  [P NESTING WARN] ${(err as Error).message}`));
   let html = await page.content();
   const deferredEdits = await page.evaluate(
     () => (window as unknown as { __clonyfyDeferred?: DeferredDomEdits }).__clonyfyDeferred || {},
