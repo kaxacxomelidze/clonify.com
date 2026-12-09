@@ -42,6 +42,8 @@ import { ensureAnalyticsSchema, handleAdminAnalytics, isBotUserAgent, withCountr
 import {
   loadAdminSecurity, adminSecurityReady, adminTokenEpoch, twoFactorEnabled, isRevokedNonce, revokeNonce,
   bumpEpoch, verifyAdminCode, startTwoFactorSetup, confirmTwoFactorSetup, disableTwoFactor, recentAdminActivity,
+  adminUsername, usernameMatches, setAdminUsername, setAdminSigningKey, newPowChallenge, verifyPow,
+  issueLoginTicket, useLoginTicket, hasLoginTicket,
 } from './lib/admin-security.js';
 import {
   whopPlanId, planFromWhopPlanId, whopUnavailableReason, whopConfigured, createWhopCheckout,
@@ -130,6 +132,7 @@ if (!ADMIN_PASSWORD) { console.error('[FATAL] ADMIN_PASSWORD env var is not set.
 const ADMIN_SESSIONS_FILE = join(__dirname, '.admin-sessions.json');
 const adminSessions = new Map(); // token → expiresAt
 const ADMIN_TOKEN_TTL_MS = 8 * 3600 * 1000;
+setAdminSigningKey(`${ADMIN_PASSWORD || ''}:${PASSWORD_PEPPER}`);
 
 function base64UrlEncode(input) {
   return Buffer.from(input).toString('base64url');
@@ -7981,29 +7984,55 @@ async function handleRequest(req, res) {
 
   // /admin HTML UI removed — admin APIs below remain.
 
-  if (req.method === 'POST' && url.pathname === '/api/admin/auth') {
-    if (!checkRateLimit(`admin_login:${ip}`, 5, 300000)) return json(res, { error: 'Too many attempts. Try again in 5 minutes.' }, 429);
-    const { password, code } = await readJsonBody(req);
-    if (!ADMIN_PASSWORD) return json(res, { error: 'Admin login is disabled because ADMIN_PASSWORD is missing on this server. Add it in your hosting environment variables, then redeploy/restart.' }, 503);
-    const pwBuf = createHash('sha256').update(String(password || '')).digest();
-    const adminBuf = createHash('sha256').update(ADMIN_PASSWORD).digest();
-    const ua = String(req.headers['user-agent'] || '').slice(0, 160);
-    if (!password || !timingSafeEqual(pwBuf, adminBuf)) {
-      audit(null, 'admin', 'admin_login_failed', `wrong password · ${ua}`, ip);
-      return json(res, { error: 'Wrong password' }, 401);
-    }
-    if (!adminSecurityReady()) return json(res, { error: 'Server is starting — try again in a moment.' }, 503);
-    if (twoFactorEnabled()) {
-      if (!code) return json(res, { error: 'Enter the 6-digit code from your authenticator app.', needsCode: true }, 401);
-      if (!(await verifyAdminCode(code))) {
-        audit(null, 'admin', 'admin_login_failed', `wrong code · ${ua}`, ip);
-        return json(res, { error: 'Wrong or expired code.', needsCode: true }, 401);
-      }
-    }
-    audit(null, 'admin', 'admin_login', `${twoFactorEnabled() ? 'password + code' : 'password only'} · ${ua}`, ip);
-    const token = createAdminToken();
-    return json(res, { token });
+  if (req.method === 'GET' && url.pathname === '/api/admin/challenge') {
+    // Public: what the admin login form must solve before the password is checked.
+    if (turnstileEnabled()) return json(res, { provider: 'turnstile', sitekey: turnstileSiteKey() });
+    return json(res, { provider: 'pow', ...newPowChallenge() });
   }
+
+  if (req.method === 'POST' && url.pathname === '/api/admin/auth') {
+    const body = await readJsonBody(req);
+    const ua = String(req.headers['user-agent'] || '').slice(0, 160);
+    if (!ADMIN_PASSWORD) return json(res, { error: 'Admin login is disabled because ADMIN_PASSWORD is missing on this server. Add it in your hosting environment variables, then redeploy/restart.' }, 503);
+    if (!adminSecurityReady()) return json(res, { error: 'Server is starting — try again in a moment.' }, 503);
+
+    // Step 2: the 6-digit code, against the ticket the password step handed out.
+    if (body.ticket) {
+      if (!checkRateLimit(`admin_code:${ip}`, 10, 300000)) return json(res, { error: 'Too many attempts. Try again in 5 minutes.' }, 429);
+      if (!hasLoginTicket(body.ticket)) return json(res, { error: 'Sign-in timed out — start again.', restart: true }, 401);
+      const codeOk = await verifyAdminCode(body.code);
+      const result = useLoginTicket(body.ticket, codeOk);
+      if (result !== 'ok') {
+        audit(null, 'admin', 'admin_login_failed', `wrong code · ${ua}`, ip);
+        return result === 'retry'
+          ? json(res, { error: 'Wrong or expired code.', needsCode: true, ticket: body.ticket }, 401)
+          : json(res, { error: 'Too many wrong codes — start again.', restart: true }, 401);
+      }
+      audit(null, 'admin', 'admin_login', `password + code · ${ua}`, ip);
+      return json(res, { token: createAdminToken() });
+    }
+
+    // Step 1: CAPTCHA first, so password guessing can't be scripted cheaply.
+    if (!checkRateLimit(`admin_login:${ip}`, 5, 300000)) return json(res, { error: 'Too many attempts. Try again in 5 minutes.' }, 429);
+    const captchaOk = turnstileEnabled()
+      ? await verifyTurnstile(body.turnstileToken, ip)
+      : verifyPow(body.pow);
+    if (!captchaOk) return json(res, { error: 'Please complete the human check and try again.', captcha: true }, 400);
+    const pwBuf = createHash('sha256').update(String(body.password || '')).digest();
+    const adminBuf = createHash('sha256').update(ADMIN_PASSWORD).digest();
+    const passwordOk = !!body.password && timingSafeEqual(pwBuf, adminBuf);
+    const userOk = usernameMatches(body.username);
+    if (!passwordOk || !userOk) {
+      audit(null, 'admin', 'admin_login_failed', `${!userOk ? 'wrong username' : 'wrong password'} · ${ua}`, ip);
+      return json(res, { error: adminUsername() ? 'Wrong username or password.' : 'Wrong password.' }, 401);
+    }
+    if (twoFactorEnabled()) {
+      return json(res, { error: 'Enter the 6-digit code from your authenticator app.', needsCode: true, ticket: issueLoginTicket() }, 401);
+    }
+    audit(null, 'admin', 'admin_login', `password only · ${ua}`, ip);
+    return json(res, { token: createAdminToken() });
+  }
+
 
   if (req.method === 'POST' && url.pathname === '/api/admin/logout') {
     const t = req.headers['x-admin-token'] || '';
@@ -8021,7 +8050,18 @@ async function handleRequest(req, res) {
   if (url.pathname.startsWith('/api/admin/security') || url.pathname.startsWith('/api/admin/2fa')) {
     if (!isAdmin(req)) return json(res, { error: 'Unauthorized' }, 401);
     if (req.method === 'GET' && url.pathname === '/api/admin/security') {
-      return json(res, { twoFactor: twoFactorEnabled(), activity: await recentAdminActivity().catch(() => []) });
+      return json(res, {
+        twoFactor: twoFactorEnabled(),
+        username: adminUsername(),
+        captcha: turnstileEnabled() ? 'turnstile' : 'built-in',
+        activity: await recentAdminActivity().catch(() => []),
+      });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/admin/security/username') {
+      const { username } = await readJsonBody(req);
+      if (!(await setAdminUsername(username))) return json(res, { error: 'Use 3–64 letters, numbers, dots, dashes, underscores or @.' }, 400);
+      audit(null, 'admin', 'admin_username_set', '', ip);
+      return json(res, { ok: true, username: adminUsername() });
     }
     if (req.method === 'POST' && url.pathname === '/api/admin/security/logout-all') {
       await bumpEpoch();

@@ -540,15 +540,27 @@ export type AdminStats = {
 };
 export type FunnelRow = { name: string; total: number; uniques: number };
 
-export async function adminLogin(password: string, code?: string) {
+export type AdminAuthBody =
+  | { username: string; password: string; pow?: string; turnstileToken?: string }
+  | { ticket: string; code: string };
+
+/** One admin sign-in step; stores the token when the server hands one out. */
+export async function adminLogin(body: AdminAuthBody) {
   const r = await apiFetch<{ token: string }>("/api/admin/auth", {
     method: "POST",
     auth: false,
-    body: code ? { password, code } : { password },
+    body,
     retries: 0,
   });
   setAdminToken(r.token);
   return r;
+}
+
+export type AdminChallenge =
+  { provider: "turnstile"; sitekey: string } | { provider: "pow"; challenge: string; bits: number };
+
+export function fetchAdminChallenge() {
+  return apiFetch<AdminChallenge>("/api/admin/challenge", { auth: false, retries: 1 });
 }
 
 /** Ends this admin token on the server too, not just in this browser. */

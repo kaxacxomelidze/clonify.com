@@ -3,7 +3,12 @@ import { Loader2, LogOut, ShieldCheck, ShieldAlert } from "lucide-react";
 import qrcode from "qrcode-generator";
 import { ApiError, adminSecurityCall, setAdminToken, type AdminActivity } from "@/lib/api";
 
-type Security = { twoFactor: boolean; activity: AdminActivity[] };
+type Security = {
+  twoFactor: boolean;
+  username: string;
+  captcha: "turnstile" | "built-in";
+  activity: AdminActivity[];
+};
 type Setup = { secret: string; otpauth: string };
 
 const ACTION_LABELS: Record<string, string> = {
@@ -13,6 +18,7 @@ const ACTION_LABELS: Record<string, string> = {
   admin_logout_all: "Signed out everywhere",
   admin_2fa_on: "Two-step sign-in turned on",
   admin_2fa_off: "Two-step sign-in turned off",
+  admin_username_set: "Username changed",
 };
 
 function when(iso: string) {
@@ -77,6 +83,8 @@ export function SecurityTab({ onUnauthorized }: { onUnauthorized: () => void }) 
   const [disabling, setDisabling] = useState(false);
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
+  const [name, setName] = useState("");
+  const [nameMsg, setNameMsg] = useState("");
 
   const fail = useCallback(
     (err: unknown) => {
@@ -182,6 +190,67 @@ export function SecurityTab({ onUnauthorized }: { onUnauthorized: () => void }) 
 
   return (
     <div className="grid min-w-0 grid-cols-1 gap-6">
+      <section className="min-w-0 rounded-2xl border border-border p-5">
+        <div className="flex min-w-0 items-start gap-3">
+          {data.username ? (
+            <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-emerald-500" />
+          ) : (
+            <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-amber-500" />
+          )}
+          <div className="min-w-0">
+            <h2 className="font-semibold">Username</h2>
+            <p className="mt-1 text-sm text-muted-foreground">
+              {data.username ? (
+                <>
+                  Sign-in needs the username <b className="text-foreground">{data.username}</b>, the
+                  password
+                  {data.twoFactor ? " and a phone code" : ""}.
+                </>
+              ) : (
+                "Not set yet: the sign-in form accepts any username. Set one so the password alone isn't enough."
+              )}{" "}
+              Every attempt also needs a human check (
+              {data.captcha === "turnstile" ? "Cloudflare Turnstile" : "built-in browser check"}).
+            </p>
+          </div>
+        </div>
+        <form
+          className="mt-4 flex flex-wrap items-center gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            setNameMsg("");
+            setBusy(true);
+            adminSecurityCall<{ username: string }>("security/username", { username: name })
+              .then((r) => {
+                setData((d) => (d ? { ...d, username: r.username } : d));
+                setName("");
+                setNameMsg("Saved. Use it the next time you sign in.");
+              })
+              .catch((err: unknown) => {
+                if (err instanceof ApiError && err.status === 401) return onUnauthorized();
+                setNameMsg(err instanceof ApiError ? err.message : "Couldn't save.");
+              })
+              .finally(() => setBusy(false));
+          }}
+        >
+          <input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder={data.username ? "New username" : "Choose a username"}
+            autoComplete="off"
+            className="h-10 w-56 max-w-full rounded-lg border border-border bg-background px-3 text-sm outline-none focus:border-foreground/40"
+          />
+          <button
+            type="submit"
+            disabled={busy || name.trim().length < 3}
+            className="h-10 rounded-lg bg-foreground px-4 text-sm font-semibold text-background disabled:opacity-60"
+          >
+            {data.username ? "Change" : "Set username"}
+          </button>
+          {nameMsg && <span className="text-sm text-muted-foreground">{nameMsg}</span>}
+        </form>
+      </section>
+
       <section className="min-w-0 rounded-2xl border border-border p-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex min-w-0 items-start gap-3">
@@ -289,8 +358,8 @@ export function SecurityTab({ onUnauthorized }: { onUnauthorized: () => void }) 
                     }
                   >
                     {ACTION_LABELS[a.action] || a.action}
-                    {a.action === "admin_login_failed" && a.details.startsWith("wrong code")
-                      ? " (wrong code)"
+                    {a.action === "admin_login_failed"
+                      ? ` (${a.details.split(" · ")[0] || "failed"})`
                       : ""}
                   </td>
                   <td className="py-2 pr-3 text-muted-foreground">{device(a.details)}</td>

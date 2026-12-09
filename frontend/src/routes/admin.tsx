@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import {
   BarChart3,
@@ -11,7 +11,6 @@ import {
 } from "lucide-react";
 import {
   ApiError,
-  adminLogin,
   adminLogout,
   fetchAdminFunnel,
   fetchAdminList,
@@ -28,6 +27,7 @@ import {
 import { cn } from "@/lib/utils";
 import { AnalyticsTab } from "@/components/admin/analytics-tab";
 import { SecurityTab } from "@/components/admin/security-tab";
+import { AdminLogin } from "@/components/admin/admin-login";
 
 export const Route = createFileRoute("/admin")({
   head: () => ({
@@ -96,11 +96,6 @@ function when(iso: string | null | undefined) {
 function AdminPage() {
   const [authed, setAuthed] = useState(false);
   const [checking, setChecking] = useState(true);
-  const [password, setPassword] = useState("");
-  const [code, setCode] = useState("");
-  const [needsCode, setNeedsCode] = useState(false);
-  const [loginError, setLoginError] = useState("");
-  const [loginBusy, setLoginBusy] = useState(false);
   const [tab, setTab] = useState<Tab>("overview");
 
   useEffect(() => {
@@ -114,30 +109,6 @@ function AdminPage() {
       .finally(() => setChecking(false));
   }, []);
 
-  async function onLogin(e: FormEvent) {
-    e.preventDefault();
-    setLoginError("");
-    setLoginBusy(true);
-    try {
-      await adminLogin(password, needsCode ? code : undefined);
-      setPassword("");
-      setCode("");
-      setNeedsCode(false);
-      setAuthed(true);
-    } catch (err) {
-      const wantsCode =
-        err instanceof ApiError && !!(err.data as { needsCode?: boolean } | undefined)?.needsCode;
-      if (wantsCode && !needsCode) {
-        setNeedsCode(true);
-        return;
-      }
-      setCode("");
-      setLoginError(err instanceof ApiError ? err.message : "Login failed.");
-    } finally {
-      setLoginBusy(false);
-    }
-  }
-
   const onUnauthorized = useCallback(() => {
     setAdminToken(null);
     setAuthed(false);
@@ -150,56 +121,7 @@ function AdminPage() {
 
   if (checking) return <main className="min-h-screen bg-background" aria-busy="true" />;
 
-  if (!authed) {
-    return (
-      <main className="grid min-h-screen place-items-center bg-background px-4 text-foreground">
-        <form
-          onSubmit={onLogin}
-          className="w-full max-w-sm rounded-2xl border border-border bg-accent/20 p-6"
-        >
-          <h1 className="text-lg font-semibold">Clonyfy admin</h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            {needsCode
-              ? "Enter the 6-digit code from your authenticator app."
-              : "Enter the admin password to continue."}
-          </p>
-          {needsCode ? (
-            <input
-              key="code"
-              inputMode="numeric"
-              autoComplete="one-time-code"
-              pattern="[0-9 ]*"
-              maxLength={7}
-              value={code}
-              onChange={(e) => setCode(e.target.value.replace(/[^0-9]/g, ""))}
-              placeholder="123456"
-              autoFocus
-              className="mt-5 w-full rounded-xl border border-border bg-background px-4 py-3 text-center font-mono text-lg tracking-[0.4em] outline-none focus:border-foreground/40"
-            />
-          ) : (
-            <input
-              key="password"
-              type="password"
-              autoComplete="current-password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="Admin password"
-              autoFocus
-              className="mt-5 w-full rounded-xl border border-border bg-background px-4 py-3 text-sm outline-none focus:border-foreground/40"
-            />
-          )}
-          {loginError && <p className="mt-3 text-sm text-destructive">{loginError}</p>}
-          <button
-            type="submit"
-            disabled={loginBusy || !password || (needsCode && code.length !== 6)}
-            className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-foreground py-3 text-sm font-semibold text-background disabled:opacity-60"
-          >
-            {loginBusy && <Loader2 className="h-4 w-4 animate-spin" />} Sign in
-          </button>
-        </form>
-      </main>
-    );
-  }
+  if (!authed) return <AdminLogin onSuccess={() => setAuthed(true)} />;
 
   return (
     <main className="min-h-screen bg-background px-4 py-8 text-foreground sm:px-8">
