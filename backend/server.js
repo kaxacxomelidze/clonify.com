@@ -38,7 +38,7 @@ import { buildVisibilityPatchHtml, buildScrollAnimationsPatchHtml, bakeStaticMed
 import { buildPreviewNavigationScript, buildInteractionRuntimeScript, buildAnimationRuntimeScript, buildLiveBridgeScript } from './lib/clonePreviewRuntime.js';
 import { getThemeModel, buildThemeEngineModule, stripThemeArtifacts, applyThemeScriptToHtml } from './lib/themeModels.js';
 import { ensureLocalSchema, claimWebhookEvent, releaseWebhookEvent, purgeCloneArtifacts, insertTrackEvent, getFunnelCounts, getPool as getLocalPool } from './local-supabase-compat.js';
-import { ensureAnalyticsSchema, handleAdminAnalytics } from './lib/analytics.js';
+import { ensureAnalyticsSchema, handleAdminAnalytics, isBotUserAgent, withCountry } from './lib/analytics.js';
 import {
   whopPlanId, planFromWhopPlanId, whopUnavailableReason, whopConfigured, createWhopCheckout,
   retrieveWhopMembership, cancelWhopMembership, whopManageUrl, verifyWhopWebhook,
@@ -1278,7 +1278,7 @@ function mixpanelProfile(user) {
 }
 async function trackServerEvent(name, { user = null, anonId = null, props = null, path = null, referrer = null, ip = null, insertId = null } = {}) {
   try {
-    await insertTrackEvent({ id: randomUUID(), userId: user?.id || null, anonId, name, props, path, referrer, ip });
+    await insertTrackEvent({ id: randomUUID(), userId: user?.id || null, anonId, name, props: withCountry(props, ip), path, referrer, ip });
   } catch (err) {
     console.error('[track] insert failed:', err.message);
   }
@@ -8004,7 +8004,7 @@ async function handleRequest(req, res) {
   }
 
   // GET /api/admin/analytics/{overview,event,steps,live,people,person,retention} — lib/analytics.js
-  if (await handleAdminAnalytics(req, res, url, { isAdmin, json, pool: getLocalPool() })) return;
+  if (await handleAdminAnalytics(req, res, url, { isAdmin, json, pool: getLocalPool(), readJsonBody })) return;
 
   // GET /api/admin/analytics/funnel — self-hosted funnel counts (admin only).
   if (req.method === 'GET' && url.pathname === '/api/admin/analytics/funnel') {
@@ -8234,6 +8234,8 @@ async function handleRequest(req, res) {
   // POST /api/track — self-hosted funnel analytics. Never throws into the app.
   if (req.method === 'POST' && url.pathname === '/api/track') {
     if (!checkRateLimit(`track:${ip}`, 120, 60_000)) return json(res, { ok: true });
+    // Crawlers, link previews and automation aren't visitors.
+    if (isBotUserAgent(req.headers['user-agent'])) return json(res, { ok: true, skipped: 'bot' });
     const body = await readJsonBody(req).catch(() => ({}));
     // Browser funnel events (the client's list). signup_completed, purchase_completed and churn
     // are server-side only (sign-up, Whop webhooks) so they can't be faked or double counted.

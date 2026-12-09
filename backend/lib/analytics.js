@@ -7,6 +7,44 @@
 // is folded into that user, so pre-signup visits land on the right person.
 
 const DAY = 24 * 60 * 60 * 1000;
+const EXCLUDED_KEY = 'analytics_excluded_users';
+
+// Country from IP with an offline database (geoip-country, MaxMind GeoLite2 data): no
+// visitor address ever leaves the server. Loaded lazily; analytics work without it.
+let geoip = null;
+let geoipLoading = null;
+function loadGeoip() {
+  if (!geoipLoading) {
+    geoipLoading = import('geoip-country')
+      .then((m) => { geoip = m.default || m; })
+      .catch((err) => { console.error('[analytics] geoip unavailable:', err.message); });
+  }
+  return geoipLoading;
+}
+void loadGeoip();
+
+export function countryOf(ip) {
+  try {
+    if (!geoip || !ip || ip === 'unknown') return null;
+    return geoip.lookup(String(ip).replace(/^::ffff:/, ''))?.country || null;
+  } catch {
+    return null;
+  }
+}
+
+/** Adds the visitor's country (ISO code) to event props. */
+export function withCountry(props, ip) {
+  const country = countryOf(ip);
+  if (!country) return props;
+  return { ...(props || {}), country };
+}
+
+const BOT_UA = /bot|crawl|spider|slurp|headless|lighthouse|pagespeed|preview|facebookexternalhit|embedly|quora link|whatsapp|telegram|discord|curl|wget|python-requests|axios|node-fetch|go-http|phantom|selenium|puppeteer|playwright/i;
+/** Crawlers, link previews and automation never count as visitors. */
+export function isBotUserAgent(ua) {
+  const s = String(ua || '');
+  return !s || BOT_UA.test(s);
+}
 
 /** DB triggers: logins (sessions) and finished clones become events without touching server code. */
 export async function ensureAnalyticsSchema(pool) {
@@ -44,12 +82,52 @@ export async function ensureAnalyticsSchema(pool) {
     CREATE TRIGGER clonyfy_clone_status AFTER UPDATE OF status ON clones
       FOR EACH ROW EXECUTE FUNCTION clonyfy_clone_status_event();
   `);
+  // Countries for events recorded before the lookup existed (once; new events get it on insert).
+  await loadGeoip();
+  if (!geoip) return;
+  const old = await rows(pool, `SELECT id, ip FROM events
+    WHERE ip IS NOT NULL AND ip <> 'unknown' AND (props IS NULL OR NOT (props ? 'country')) LIMIT 50000`);
+  const ids = [];
+  const countries = [];
+  for (const r of old) {
+    const c = countryOf(r.ip);
+    if (c) { ids.push(r.id); countries.push(c); }
+  }
+  for (let i = 0; i < ids.length; i += 2000) {
+    await pool.query(`UPDATE events e SET props = COALESCE(e.props, '{}'::jsonb) || jsonb_build_object('country', v.c)
+      FROM unnest($1::text[], $2::text[]) AS v(id, c) WHERE e.id = v.id`, [ids.slice(i, i + 2000), countries.slice(i, i + 2000)]);
+  }
+  if (ids.length) console.log(`[analytics] countries added to ${ids.length} older events`);
+}
+
+/** People left out of the numbers: the admin's list plus test accounts (@clonyfy.test). */
+async function excludedUsers(pool) {
+  const raw = (await rows(pool, `SELECT value FROM settings WHERE key = $1`, [EXCLUDED_KEY]))[0]?.value || '[]';
+  let manual = [];
+  try {
+    manual = JSON.parse(raw).filter((x) => typeof x === 'string');
+  } catch {
+    manual = [];
+  }
+  const found = await rows(pool, `SELECT id, email, name FROM users
+    WHERE id = ANY($1::text[]) OR lower(email) LIKE '%@clonyfy.test'`, [manual]);
+  return { manual, users: found };
+}
+
+async function context(pool, includeInternal) {
+  const { users } = includeInternal ? { users: [] } : await excludedUsers(pool);
+  const ids = users.map((u) => u.id).filter((id) => /^[\w-]+$/.test(id));
+  const arr = `'{${ids.join(',')}}'::text[]`;
+  return { arr, ev: evSql(arr), excluded: ids };
 }
 
 const clampDays = (v, d = 30) => Math.min(365, Math.max(1, parseInt(v || String(d), 10) || d));
 
-// Events of the window with a resolved person id; /admin traffic is never counted.
-const EV = `
+// Events of the window with a resolved person id; /admin traffic and excluded (internal/test)
+// people are never counted. `arr` is a sanitised SQL text[] literal of excluded user ids.
+function evSql(arr, upperIso = null) {
+  const upper = upperIso ? ` AND e.created_at < '${upperIso.replace(/[^0-9TZ:.+-]/g, '')}'::timestamptz` : '';
+  return `
   idmap AS (
     SELECT anon_id, MAX(user_id) AS uid FROM events
      WHERE anon_id IS NOT NULL AND user_id IS NOT NULL GROUP BY anon_id
@@ -57,53 +135,59 @@ const EV = `
   ev AS (
     SELECT e.*, COALESCE(e.user_id, m.uid, 'a:' || e.anon_id) AS pid
       FROM events e LEFT JOIN idmap m ON m.anon_id = e.anon_id
-     WHERE e.created_at >= $1 AND COALESCE(e.path, '') NOT LIKE '/admin%'
+     WHERE e.created_at >= $1${upper} AND COALESCE(e.path, '') NOT LIKE '/admin%'
        AND COALESCE(e.props->>'pathname', '') NOT LIKE '/admin%'
        AND (e.user_id IS NOT NULL OR e.anon_id IS NOT NULL)
+       AND NOT (COALESCE(e.user_id, m.uid, '') = ANY(${arr}))
   )`;
+}
 const VIEW = `name IN ('page_view', 'landing_view')`;
 const REF = `NULLIF(COALESCE(props->>'ref_domain', lower(substring(referrer from '^https?://(?:www\\.)?([^/:?#]+)'))), '')`;
+// Sign-in and checkout round trips (Google/GitHub OAuth, Whop) are not where people came from.
+const NOT_SOURCE = `('accounts.google.com', 'github.com', 'whop.com', 'checkout.stripe.com', 'clonyfy.com', 'preview.clonyfy.com')`;
 
-async function rows(pool, sql, params) {
+async function rows(pool, sql, params = []) {
   return (await pool.query(sql, params)).rows;
 }
 
-async function overview(pool, days) {
+async function overview(pool, days, X) {
   const since = new Date(Date.now() - days * DAY);
   const p = [since.toISOString()];
-  const breakdown = (expr, where = VIEW, limit = 15) => rows(pool, `WITH ${EV}
+  const breakdown = (expr, where = VIEW, limit = 15) => rows(pool, `WITH ${X.ev}
     SELECT ${expr} AS key, COUNT(*)::int AS total, COUNT(DISTINCT pid)::int AS uniques
       FROM ev WHERE ${where} GROUP BY 1 ORDER BY uniques DESC, total DESC LIMIT ${limit}`, p);
 
-  const [kpi, active, series, signups, clones, buys, pages, refs, utm, campaigns, devices, browsers, os, tz, lang, eventsList, clicks] = await Promise.all([
-    rows(pool, `WITH ${EV} SELECT
+  const prevSince = new Date(since.getTime() - days * DAY);
+  const prevEv = evSql(X.arr, since.toISOString());
+  const [kpi, active, series, signups, clones, buys, pages, refs, utm, campaigns, devices, browsers, os, tz, lang, eventsList, clicks, countries, sess, prev, prevOther, hours] = await Promise.all([
+    rows(pool, `WITH ${X.ev} SELECT
         COUNT(DISTINCT pid) FILTER (WHERE ${VIEW})::int AS visitors,
         COUNT(*) FILTER (WHERE name = 'page_view')::int AS pageviews,
         COUNT(DISTINCT props->>'session_id')::int AS sessions,
         COUNT(DISTINCT pid)::int AS people,
         COUNT(*)::int AS events
       FROM ev`, p),
-    rows(pool, `WITH ${EV} SELECT
+    rows(pool, `WITH ${X.ev} SELECT
         COUNT(DISTINCT pid) FILTER (WHERE created_at >= now() - interval '1 day')::int AS dau,
         COUNT(DISTINCT pid) FILTER (WHERE created_at >= now() - interval '7 days')::int AS wau,
         COUNT(DISTINCT pid) FILTER (WHERE created_at >= now() - interval '30 days')::int AS mau,
         COUNT(DISTINCT pid) FILTER (WHERE created_at >= now() - interval '5 minutes')::int AS online
       FROM ev`, [new Date(Date.now() - 30 * DAY).toISOString()]),
-    rows(pool, `WITH ${EV}, d AS (
+    rows(pool, `WITH ${X.ev}, d AS (
         SELECT generate_series(date_trunc('day', $1::timestamptz), date_trunc('day', now()), interval '1 day') AS day)
       SELECT to_char(d.day, 'YYYY-MM-DD') AS day,
         (SELECT COUNT(DISTINCT pid) FROM ev WHERE ${VIEW} AND date_trunc('day', created_at) = d.day)::int AS visitors,
         (SELECT COUNT(*) FROM ev WHERE name = 'page_view' AND date_trunc('day', created_at) = d.day)::int AS pageviews,
         (SELECT COUNT(DISTINCT pid) FROM ev WHERE date_trunc('day', created_at) = d.day)::int AS active
       FROM d ORDER BY d.day`, p),
-    rows(pool, `SELECT substr(created_at, 1, 10) AS day, COUNT(*)::int AS n FROM users WHERE created_at >= $1 GROUP BY 1`, p),
+    rows(pool, `SELECT substr(created_at, 1, 10) AS day, COUNT(*)::int AS n FROM users WHERE created_at >= $1 AND NOT (id = ANY(${X.arr})) GROUP BY 1`, p),
     rows(pool, `SELECT substr(started_at, 1, 10) AS day, COUNT(*)::int AS n,
         COUNT(*) FILTER (WHERE status = 'done')::int AS done, COUNT(*) FILTER (WHERE status = 'error')::int AS failed
-      FROM clones WHERE started_at >= $1 AND url NOT LIKE 'builder:%' GROUP BY 1`, p),
+      FROM clones WHERE started_at >= $1 AND url NOT LIKE 'builder:%' AND NOT (COALESCE(user_id, '') = ANY(${X.arr})) GROUP BY 1`, p),
     rows(pool, `SELECT substr(COALESCE(processed_at, submitted_at), 1, 10) AS day, status, COUNT(*)::int AS n, COALESCE(SUM(amount), 0)::float AS amount
-      FROM payments WHERE COALESCE(processed_at, submitted_at) >= $1 GROUP BY 1, 2`, p),
+      FROM payments WHERE COALESCE(processed_at, submitted_at) >= $1 AND NOT (COALESCE(user_id, '') = ANY(${X.arr})) GROUP BY 1, 2`, p),
     breakdown(`COALESCE(props->>'pathname', path)`, `name = 'page_view'`, 20),
-    breakdown(`COALESCE(${REF}, '(direct)')`, `${VIEW} AND COALESCE(${REF}, '') NOT LIKE '%clonyfy.com'`),
+    breakdown(`CASE WHEN ${REF} IS NULL OR ${REF} IN ${NOT_SOURCE} THEN '(direct)' ELSE ${REF} END`, VIEW),
     breakdown(`COALESCE(NULLIF(props->>'utm_source', ''), '(none)')`),
     breakdown(`COALESCE(NULLIF(props->>'utm_campaign', ''), '(none)')`),
     breakdown(`COALESCE(props->>'device', '(unknown)')`),
@@ -113,6 +197,33 @@ async function overview(pool, days) {
     breakdown(`COALESCE(props->>'lang', '(unknown)')`),
     breakdown('name', 'true', 60),
     breakdown(`left(COALESCE(props->>'text', props->>'href', '?'), 60)`, `name = 'click'`, 20),
+    breakdown(`COALESCE(props->>'country', '(unknown)')`, 'true', 25),
+    // Visits: length, pages per visit, bounce (one page and nothing else).
+    rows(pool, `WITH ${X.ev}, s AS (
+        SELECT props->>'session_id' AS sid, MIN(created_at) AS a, MAX(created_at) AS b,
+               COUNT(*) FILTER (WHERE name = 'page_view')::int AS pv, COUNT(*)::int AS n,
+               COUNT(*) FILTER (WHERE name NOT IN ('page_view', 'landing_view', 'signup_view'))::int AS actions
+          FROM ev WHERE props->>'session_id' IS NOT NULL GROUP BY 1)
+      SELECT COUNT(*)::int AS sessions,
+             COALESCE(AVG(EXTRACT(EPOCH FROM (b - a))), 0)::float AS avg_seconds,
+             COALESCE(AVG(pv), 0)::float AS pages_per_session,
+             COUNT(*) FILTER (WHERE pv <= 1 AND actions = 0)::int AS bounces
+        FROM s`, p),
+    rows(pool, `WITH ${prevEv} SELECT
+        COUNT(DISTINCT pid) FILTER (WHERE ${VIEW})::int AS visitors,
+        COUNT(*) FILTER (WHERE name = 'page_view')::int AS pageviews,
+        COUNT(DISTINCT props->>'session_id')::int AS sessions
+      FROM ev`, [prevSince.toISOString()]),
+    rows(pool, `SELECT
+        (SELECT COUNT(*) FROM users WHERE created_at >= $1 AND created_at < $2 AND NOT (id = ANY(${X.arr})))::int AS signups,
+        (SELECT COUNT(*) FROM clones WHERE started_at >= $1 AND started_at < $2 AND url NOT LIKE 'builder:%' AND NOT (COALESCE(user_id, '') = ANY(${X.arr})))::int AS clones,
+        (SELECT COUNT(*) FROM payments WHERE status = 'confirmed' AND COALESCE(processed_at, submitted_at) >= $1 AND COALESCE(processed_at, submitted_at) < $2 AND NOT (COALESCE(user_id, '') = ANY(${X.arr})))::int AS purchases,
+        (SELECT COALESCE(SUM(amount), 0) FROM payments WHERE status = 'confirmed' AND COALESCE(processed_at, submitted_at) >= $1 AND COALESCE(processed_at, submitted_at) < $2 AND NOT (COALESCE(user_id, '') = ANY(${X.arr})))::float AS revenue`,
+      [prevSince.toISOString(), since.toISOString()]),
+    // When people use the product (Tbilisi time), for scheduling launches and emails.
+    rows(pool, `WITH ${X.ev} SELECT EXTRACT(ISODOW FROM created_at AT TIME ZONE 'Asia/Tbilisi')::int AS dow,
+        EXTRACT(HOUR FROM created_at AT TIME ZONE 'Asia/Tbilisi')::int AS hour, COUNT(DISTINCT pid)::int AS people
+      FROM ev GROUP BY 1, 2`, p),
   ]);
 
   const byDay = (list, field = 'n') => Object.fromEntries(list.map((r) => [r.day, r[field]]));
@@ -135,6 +246,9 @@ async function overview(pool, days) {
   const clonesN = clones.reduce((a, c) => a + c.n, 0);
   const clonesDone = clones.reduce((a, c) => a + c.done, 0);
   const checkouts = buys.filter((b) => b.status === 'pending').reduce((a, b) => a + b.n, 0);
+  const sm = sess[0] || {};
+  const pv = prev[0] || {};
+  const po = prevOther[0] || {};
   return {
     days, since: since.toISOString(),
     kpis: {
@@ -144,23 +258,34 @@ async function overview(pool, days) {
       clones: clonesN, cloneSuccessRate: clonesN ? Math.round((clonesDone / clonesN) * 1000) / 10 : 0,
       purchases: sum('purchases'), revenue: Math.round(sum('revenue') * 100) / 100, checkoutsOpened: checkouts,
       ...(active[0] || {}),
+      avgSessionSeconds: Math.round(sm.avg_seconds || 0),
+      pagesPerSession: Math.round((sm.pages_per_session || 0) * 10) / 10,
+      bounceRate: sm.sessions ? Math.round((sm.bounces / sm.sessions) * 1000) / 10 : 0,
     },
+    // Same KPIs for the period right before, to show the change.
+    previous: {
+      visitors: pv.visitors || 0, pageviews: pv.pageviews || 0, sessions: pv.sessions || 0,
+      signups: po.signups || 0, clones: po.clones || 0, purchases: po.purchases || 0,
+      revenue: Math.round((po.revenue || 0) * 100) / 100,
+    },
+    hours,
+    excludedPeople: X.excluded.length,
     daily,
-    breakdowns: { pages, referrers: refs, utmSources: utm, campaigns, devices, browsers, os, timezones: tz, languages: lang, clicks },
+    breakdowns: { pages, referrers: refs, utmSources: utm, campaigns, devices, browsers, os, timezones: tz, languages: lang, clicks, countries },
     events: eventsList,
   };
 }
 
-async function eventDetail(pool, name, days) {
+async function eventDetail(pool, name, days, X) {
   const since = new Date(Date.now() - days * DAY).toISOString();
   const [series, recent] = await Promise.all([
-    rows(pool, `WITH ${EV}, d AS (
+    rows(pool, `WITH ${X.ev}, d AS (
         SELECT generate_series(date_trunc('day', $1::timestamptz), date_trunc('day', now()), interval '1 day') AS day)
       SELECT to_char(d.day, 'YYYY-MM-DD') AS day,
         COUNT(ev.id)::int AS total, COUNT(DISTINCT ev.pid)::int AS uniques
       FROM d LEFT JOIN ev ON ev.name = $2 AND date_trunc('day', ev.created_at) = d.day
       GROUP BY d.day ORDER BY d.day`, [since, name]),
-    rows(pool, `WITH ${EV} SELECT props, COALESCE(props->>'pathname', path) AS path FROM ev WHERE name = $2
+    rows(pool, `WITH ${X.ev} SELECT props, COALESCE(props->>'pathname', path) AS path FROM ev WHERE name = $2
       ORDER BY created_at DESC LIMIT 5000`, [since, name]),
   ]);
   // Top values for each property (what was clicked, which plan, which page…).
@@ -186,9 +311,9 @@ async function eventDetail(pool, name, days) {
 }
 
 /** Ordered funnel: each step counts people who did it after reaching the previous step. */
-async function funnel(pool, steps, days) {
+async function funnel(pool, steps, days, X) {
   const since = new Date(Date.now() - days * DAY).toISOString();
-  const list = await rows(pool, `WITH ${EV}
+  const list = await rows(pool, `WITH ${X.ev}
     SELECT pid, name, array_agg(created_at ORDER BY created_at) AS times
       FROM ev WHERE name = ANY($2) GROUP BY pid, name`, [since, steps]);
   const people = new Map();
@@ -209,26 +334,27 @@ async function funnel(pool, steps, days) {
   return { days, steps: out };
 }
 
-async function live(pool, limit) {
-  return rows(pool, `WITH ${EV}
+async function live(pool, limit, X) {
+  return rows(pool, `WITH ${X.ev}
     SELECT ev.id, ev.name, ev.pid, ev.props, COALESCE(ev.props->>'pathname', ev.path) AS path, ev.referrer,
            ev.created_at, u.name AS user_name, u.email AS user_email, u.plan
       FROM ev LEFT JOIN users u ON u.id = ev.pid
      ORDER BY ev.created_at DESC LIMIT $2`, [new Date(Date.now() - 30 * DAY).toISOString(), limit]);
 }
 
-async function people(pool, days, q) {
+async function people(pool, days, q, X) {
   const since = new Date(Date.now() - days * DAY).toISOString();
   const search = q ? `%${q.toLowerCase()}%` : null;
-  return rows(pool, `WITH ${EV}, agg AS (
+  return rows(pool, `WITH ${X.ev}, agg AS (
       SELECT pid, MIN(created_at) AS first_seen, MAX(created_at) AS last_seen, COUNT(*)::int AS events,
              COUNT(DISTINCT props->>'session_id')::int AS sessions,
              COUNT(*) FILTER (WHERE name = 'page_view')::int AS pageviews,
              (array_agg(COALESCE(props->>'pathname', path) ORDER BY created_at DESC))[1] AS last_path,
-             (array_agg(${REF} ORDER BY created_at) FILTER (WHERE ${REF} IS NOT NULL AND ${REF} NOT LIKE '%clonyfy.com'))[1] AS ref,
+             (array_agg(${REF} ORDER BY created_at) FILTER (WHERE ${REF} IS NOT NULL AND ${REF} NOT IN ${NOT_SOURCE}))[1] AS ref,
              (array_agg(props->>'utm_source' ORDER BY created_at) FILTER (WHERE props->>'utm_source' IS NOT NULL))[1] AS utm_source,
              (array_agg(props->>'device' ORDER BY created_at DESC) FILTER (WHERE props->>'device' IS NOT NULL))[1] AS device,
-             (array_agg(props->>'tz' ORDER BY created_at DESC) FILTER (WHERE props->>'tz' IS NOT NULL))[1] AS tz
+             (array_agg(props->>'tz' ORDER BY created_at DESC) FILTER (WHERE props->>'tz' IS NOT NULL))[1] AS tz,
+             (array_agg(props->>'country' ORDER BY created_at DESC) FILTER (WHERE props->>'country' IS NOT NULL))[1] AS country
         FROM ev GROUP BY pid)
     SELECT agg.*, u.name AS user_name, u.email AS user_email, u.plan, u.created_at AS signed_up
       FROM agg LEFT JOIN users u ON u.id = agg.pid
@@ -260,10 +386,10 @@ async function person(pool, pid) {
 }
 
 /** Weekly sign-up cohorts: share of each cohort active (any event or clone) N weeks later. */
-async function retention(pool, weeks) {
+async function retention(pool, weeks, X) {
   const since = new Date(Date.now() - weeks * 7 * DAY);
   const [users, act] = await Promise.all([
-    rows(pool, `SELECT id, created_at FROM users WHERE created_at >= $1`, [since.toISOString()]),
+    rows(pool, `SELECT id, created_at FROM users WHERE created_at >= $1 AND NOT (id = ANY(${X.arr}))`, [since.toISOString()]),
     rows(pool, `WITH idmap AS (
         SELECT anon_id, MAX(user_id) AS uid FROM events WHERE anon_id IS NOT NULL AND user_id IS NOT NULL GROUP BY anon_id)
       SELECT DISTINCT COALESCE(e.user_id, m.uid) AS uid, date_trunc('day', e.created_at) AS day
@@ -307,28 +433,50 @@ async function retention(pool, weeks) {
 }
 
 /** Routes under /api/admin/analytics/* (except the older /funnel). Returns true when handled. */
-export async function handleAdminAnalytics(req, res, url, { isAdmin, json, pool }) {
-  if (req.method !== 'GET' || !url.pathname.startsWith('/api/admin/analytics/')) return false;
+export async function handleAdminAnalytics(req, res, url, { isAdmin, json, pool, readJsonBody }) {
+  if (!url.pathname.startsWith('/api/admin/analytics/')) return false;
   const route = url.pathname.slice('/api/admin/analytics/'.length);
-  const handlers = {
-    overview: () => overview(pool, clampDays(url.searchParams.get('days'))),
-    event: () => eventDetail(pool, String(url.searchParams.get('name') || '').slice(0, 80), clampDays(url.searchParams.get('days'))),
-    steps: () => {
-      const steps = String(url.searchParams.get('steps') || '').split(',').map((s) => s.trim()).filter(Boolean).slice(0, 10);
-      return funnel(pool, steps, clampDays(url.searchParams.get('days')));
+  const q = (k) => url.searchParams.get(k);
+  const days = () => clampDays(q('days'));
+  const withX = (fn) => async () => fn(await context(pool, q('internal') === '1'));
+  const get = {
+    overview: withX((X) => overview(pool, days(), X)),
+    event: withX((X) => eventDetail(pool, String(q('name') || '').slice(0, 80), days(), X)),
+    steps: withX((X) => {
+      const steps = String(q('steps') || '').split(',').map((s) => s.trim()).filter(Boolean).slice(0, 10);
+      return funnel(pool, steps, days(), X);
+    }),
+    live: withX((X) => live(pool, Math.min(300, Math.max(10, parseInt(q('limit') || '100', 10) || 100)), X)),
+    people: withX((X) => people(pool, days(), String(q('q') || '').trim().slice(0, 80) || null, X)),
+    person: async () => {
+      const out = await person(pool, String(q('pid') || '').slice(0, 120));
+      const { users } = await excludedUsers(pool);
+      return { ...out, excluded: !!out.userId && users.some((u) => u.id === out.userId) };
     },
-    live: () => live(pool, Math.min(300, Math.max(10, parseInt(url.searchParams.get('limit') || '100', 10) || 100))),
-    people: () => people(pool, clampDays(url.searchParams.get('days')), String(url.searchParams.get('q') || '').trim().slice(0, 80) || null),
-    person: () => person(pool, String(url.searchParams.get('pid') || '').slice(0, 120)),
-    retention: () => retention(pool, Math.min(26, Math.max(2, parseInt(url.searchParams.get('weeks') || '8', 10) || 8))),
+    retention: withX((X) => retention(pool, Math.min(26, Math.max(2, parseInt(q('weeks') || '8', 10) || 8)), X)),
+    exclusions: async () => (await excludedUsers(pool)).users,
   };
-  if (!handlers[route]) return false;
+  // PUT /api/admin/analytics/exclusions {userId, excluded} — leave a person out of the numbers.
+  const put = {
+    exclusions: async () => {
+      const body = (await readJsonBody(req).catch(() => ({}))) || {};
+      const userId = String(body.userId || '').slice(0, 80);
+      if (!/^[\w-]+$/.test(userId)) throw Object.assign(new Error('Bad user id'), { status: 400 });
+      const { manual } = await excludedUsers(pool);
+      const next = body.excluded ? [...new Set([...manual, userId])] : manual.filter((id) => id !== userId);
+      await pool.query(`INSERT INTO settings (key, value) VALUES ($1, $2)
+        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, [EXCLUDED_KEY, JSON.stringify(next)]);
+      return { ok: true, excluded: !!body.excluded };
+    },
+  };
+  const handler = req.method === 'GET' ? get[route] : req.method === 'PUT' ? put[route] : null;
+  if (!handler) return false;
   if (!isAdmin(req)) { json(res, { error: 'Unauthorized' }, 401); return true; }
   try {
-    json(res, await handlers[route]());
+    json(res, await handler());
   } catch (err) {
-    console.error('[admin analytics]', route, err.message);
-    json(res, { error: 'Analytics query failed: ' + err.message }, 500);
+    if (!err.status) console.error('[admin analytics]', route, err.message);
+    json(res, { error: err.status ? err.message : 'Analytics query failed: ' + err.message }, err.status || 500);
   }
   return true;
 }

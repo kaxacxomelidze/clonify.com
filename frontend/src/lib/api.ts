@@ -379,7 +379,17 @@ function attribution(): Record<string, string> {
       if (v) utm[k] = v.slice(0, 100);
     }
     const ref = hostOf(document.referrer);
-    const external = ref && ref !== location.hostname.replace(/^www\./, "") ? ref : "";
+    // Sign-in and checkout round trips aren't where the visitor came from.
+    const internal = new Set([
+      location.hostname.replace(/^www\./, ""),
+      "clonyfy.com",
+      "preview.clonyfy.com",
+      "accounts.google.com",
+      "github.com",
+      "whop.com",
+      "checkout.stripe.com",
+    ]);
+    const external = ref && !internal.has(ref) ? ref : "";
     let first: Record<string, string> | null = null;
     try {
       first = JSON.parse(localStorage.getItem(ATTRIBUTION_KEY) || "null");
@@ -1508,19 +1518,19 @@ export async function connectGitHub(token: string) {
 }
 
 export async function getMixpanelConnection() {
-  return apiFetch<{ connected: boolean }>('/api/integrations/mixpanel');
+  return apiFetch<{ connected: boolean }>("/api/integrations/mixpanel");
 }
 
 export async function connectMixpanel(projectToken: string) {
-  return apiFetch<{ ok: boolean; connected: boolean }>('/api/integrations/mixpanel', {
-    method: 'PUT',
+  return apiFetch<{ ok: boolean; connected: boolean }>("/api/integrations/mixpanel", {
+    method: "PUT",
     body: { projectToken },
   });
 }
 
 export async function disconnectMixpanel() {
-  return apiFetch<{ ok: boolean; connected: boolean }>('/api/integrations/mixpanel', {
-    method: 'DELETE',
+  return apiFetch<{ ok: boolean; connected: boolean }>("/api/integrations/mixpanel", {
+    method: "DELETE",
   });
 }
 

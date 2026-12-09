@@ -44,7 +44,10 @@ type KpiKey =
   | "dau"
   | "wau"
   | "mau"
-  | "events";
+  | "events"
+  | "avgSessionSeconds"
+  | "pagesPerSession"
+  | "bounceRate";
 type BreakdownKey =
   | "pages"
   | "referrers"
@@ -55,13 +58,17 @@ type BreakdownKey =
   | "browsers"
   | "os"
   | "timezones"
-  | "languages";
+  | "languages"
+  | "countries";
 type Overview = {
   days: number;
   kpis: Partial<Record<KpiKey, number>>;
   daily: Day[];
   breakdowns: Partial<Record<BreakdownKey, Row[]>>;
   events: Row[];
+  previous?: Partial<Record<KpiKey, number>>;
+  hours?: Array<{ dow: number; hour: number; people: number }>;
+  excludedPeople?: number;
 };
 type EventDetail = {
   name: string;
@@ -92,6 +99,7 @@ type Person = {
   utm_source: string | null;
   device: string | null;
   tz: string | null;
+  country: string | null;
   user_name: string | null;
   user_email: string | null;
   plan: string | null;
@@ -100,6 +108,7 @@ type Person = {
 type PersonDetail = {
   pid: string;
   userId: string | null;
+  excluded?: boolean;
   user: null | {
     id: string;
     name: string;
@@ -134,8 +143,11 @@ type PersonDetail = {
 };
 type Retention = { cohorts: Array<{ week: string; size: number; active: number[] }> };
 
+// "Include test/internal accounts" switch (they're left out by default).
+let includeInternal = false;
 function adminGet<T>(path: string) {
-  return apiFetch<T>(`/api/admin/analytics/${path}`, {
+  const sep = path.includes("?") ? "&" : "?";
+  return apiFetch<T>(`/api/admin/analytics/${path}${includeInternal ? `${sep}internal=1` : ""}`, {
     auth: false,
     headers: { "X-Admin-Token": getAdminToken() },
     retries: 0,
@@ -188,6 +200,40 @@ const DEFAULT_FUNNEL = [
   "checkout_started",
   "purchase_completed",
 ];
+
+function adminPut<T>(path: string, body: unknown) {
+  return apiFetch<T>(`/api/admin/analytics/${path}`, {
+    method: "PUT",
+    auth: false,
+    headers: { "X-Admin-Token": getAdminToken() },
+    body,
+    retries: 0,
+  });
+}
+
+let regionNames: Intl.DisplayNames | null = null;
+function countryName(code: string) {
+  if (!/^[A-Z]{2}$/.test(code)) return code;
+  try {
+    regionNames = regionNames || new Intl.DisplayNames(["en"], { type: "region" });
+    const flag = String.fromCodePoint(...[...code].map((c) => 0x1f1a5 + c.charCodeAt(0)));
+    return `${flag} ${regionNames.of(code) || code}`;
+  } catch {
+    return code;
+  }
+}
+function duration(sec: number) {
+  if (!sec) return "0s";
+  const m = Math.floor(sec / 60);
+  return m ? `${m}m ${Math.round(sec % 60)}s` : `${Math.round(sec)}s`;
+}
+/** Change against the previous period of the same length. */
+function delta(cur: number | undefined, prev: number | undefined) {
+  if (cur === undefined || prev === undefined) return null;
+  if (!prev) return cur ? { text: "new", up: true } : null;
+  const pct = Math.round(((cur - prev) / prev) * 100);
+  return { text: `${pct > 0 ? "+" : ""}${pct}%`, up: pct >= 0 };
+}
 
 function ago(iso: string) {
   const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
@@ -305,6 +351,8 @@ export function AnalyticsTab({ onUnauthorized }: { onUnauthorized: () => void })
   const [days, setDays] = useState(30);
   const [pid, setPid] = useState<string | null>(null);
   const [eventName, setEventName] = useState<string | null>(null);
+  const [internal, setInternal] = useState(false);
+  includeInternal = internal;
 
   const onError = useCallback(
     (err: unknown, set: (s: string) => void) => {
@@ -339,6 +387,14 @@ export function AnalyticsTab({ onUnauthorized }: { onUnauthorized: () => void })
             </button>
           ))}
         </div>
+        <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <input
+            type="checkbox"
+            checked={internal}
+            onChange={(e) => setInternal(e.target.checked)}
+          />
+          Include test / internal accounts
+        </label>
         {view !== "live" && view !== "retention" && (
           <select
             value={days}
@@ -354,7 +410,7 @@ export function AnalyticsTab({ onUnauthorized }: { onUnauthorized: () => void })
           </select>
         )}
       </div>
-      <div className="mt-4">
+      <div className="mt-4" key={internal ? "all" : "real"}>
         {view === "dashboard" && (
           <DashboardView
             days={days}
@@ -455,15 +511,39 @@ function DashboardView({
   );
   const [metric, setMetric] = useState<"traffic" | "product" | "money">("traffic");
   const k = data?.kpis || {};
-  const cards: Array<[string, string, string?]> = [
+  const pr = data?.previous || {};
+  const cards: Array<
+    [string, string, (string | undefined)?, (ReturnType<typeof delta> | undefined)?]
+  > = [
     ["Online now", String(k.online ?? 0), "last 5 minutes"],
-    ["Unique visitors", String(k.visitors ?? 0)],
-    ["Sessions", String(k.sessions ?? 0)],
-    ["Page views", String(k.pageviews ?? 0)],
-    ["Sign-ups", String(k.signups ?? 0), `${k.signupRate ?? 0}% of visitors`],
-    ["Clones", String(k.clones ?? 0), `${k.cloneSuccessRate ?? 0}% succeeded`],
+    ["Unique visitors", String(k.visitors ?? 0), undefined, delta(k.visitors, pr.visitors)],
+    ["Visits (sessions)", String(k.sessions ?? 0), undefined, delta(k.sessions, pr.sessions)],
+    ["Page views", String(k.pageviews ?? 0), undefined, delta(k.pageviews, pr.pageviews)],
+    [
+      "Avg. visit length",
+      duration(k.avgSessionSeconds ?? 0),
+      `${k.pagesPerSession ?? 0} pages per visit`,
+    ],
+    ["Bounce rate", `${k.bounceRate ?? 0}%`, "left after one page"],
+    [
+      "Sign-ups",
+      String(k.signups ?? 0),
+      `${k.signupRate ?? 0}% of visitors`,
+      delta(k.signups, pr.signups),
+    ],
+    [
+      "Clones",
+      String(k.clones ?? 0),
+      `${k.cloneSuccessRate ?? 0}% succeeded`,
+      delta(k.clones, pr.clones),
+    ],
     ["Checkouts opened", String(k.checkoutsOpened ?? 0)],
-    ["Purchases", String(k.purchases ?? 0), `$${k.revenue ?? 0} revenue`],
+    [
+      "Purchases",
+      String(k.purchases ?? 0),
+      `$${k.revenue ?? 0} revenue`,
+      delta(k.purchases, pr.purchases),
+    ],
     ["Active today (DAU)", String(k.dau ?? 0)],
     ["Active 7 days (WAU)", String(k.wau ?? 0)],
     ["Active 30 days (MAU)", String(k.mau ?? 0)],
@@ -475,10 +555,21 @@ function DashboardView({
     <>
       <Status loading={loading} error={error} onReload={reload} />
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-        {cards.map(([t, v, sub]) => (
+        {cards.map(([t, v, sub, d]) => (
           <div key={t} className="rounded-xl border border-border p-4">
             <p className="text-xs text-muted-foreground">{t}</p>
-            <p className="mt-1 text-2xl font-semibold tracking-tight">{v}</p>
+            <p className="mt-1 flex items-baseline gap-2 text-2xl font-semibold tracking-tight">
+              {v}
+              {d && (
+                <span
+                  className="text-xs font-medium"
+                  style={{ color: d.up ? C.green : C.red }}
+                  title="Change against the previous period of the same length"
+                >
+                  {d.text}
+                </span>
+              )}
+            </p>
             {sub && <p className="mt-0.5 text-[11px] text-muted-foreground">{sub}</p>}
           </div>
         ))}
@@ -613,7 +704,10 @@ function DashboardView({
 
       <p className="mt-6 text-xs text-muted-foreground">
         Tables: unique people · total. Sources, devices and time zones fill in as new visits are
-        tracked.
+        tracked.{" "}
+        {data?.excludedPeople
+          ? `${data.excludedPeople} test/internal account(s) are left out.`
+          : ""}
       </p>
       <div className="mt-2 grid gap-3 md:grid-cols-2 lg:grid-cols-3">
         <Card title="Top pages">
@@ -640,17 +734,72 @@ function DashboardView({
         <Card title="OS">
           <BreakdownTable rows={b.os} />
         </Card>
+        <Card title="Country">
+          <BreakdownTable rows={b.countries} labelOf={countryName} />
+        </Card>
         <Card title="Location (time zone)">
           <BreakdownTable rows={b.timezones} />
         </Card>
         <Card title="Language">
           <BreakdownTable rows={b.languages} />
         </Card>
+        <Card title="When people are active (Tbilisi time)" className="md:col-span-2 lg:col-span-3">
+          <ActivityHeatmap hours={data?.hours || []} />
+        </Card>
         <Card title="All events (click to explore)" className="md:col-span-2">
           <BreakdownTable rows={data?.events} labelOf={label} onPick={onEvent} />
         </Card>
       </div>
     </>
+  );
+}
+
+function ActivityHeatmap({
+  hours,
+}: {
+  hours: Array<{ dow: number; hour: number; people: number }>;
+}) {
+  const grid = new Map(hours.map((h) => [`${h.dow}:${h.hour}`, h.people]));
+  const max = Math.max(1, ...hours.map((h) => h.people));
+  const days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+  return (
+    <div className="overflow-x-auto">
+      <table className="text-[10px]">
+        <thead>
+          <tr>
+            <th />
+            {Array.from({ length: 24 }, (_, h) => (
+              <th key={h} className="px-0.5 font-normal text-muted-foreground">
+                {h % 3 === 0 ? h : ""}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {days.map((d, i) => (
+            <tr key={d}>
+              <td className="pr-2 text-muted-foreground">{d}</td>
+              {Array.from({ length: 24 }, (_, h) => {
+                const n = grid.get(`${i + 1}:${h}`) || 0;
+                return (
+                  <td key={h} className="p-0.5">
+                    <div
+                      className="h-4 w-4 rounded-sm sm:h-5 sm:w-5"
+                      style={{
+                        background: n
+                          ? `rgba(91,124,250,${0.15 + (n / max) * 0.85})`
+                          : "var(--accent)",
+                      }}
+                      title={`${d} ${h}:00 — ${n} people`}
+                    />
+                  </td>
+                );
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
@@ -1022,6 +1171,7 @@ function PeopleView({
               <th className="px-2 py-2 font-normal">First seen</th>
               <th className="px-2 py-2 text-right font-normal">Events</th>
               <th className="px-2 py-2 font-normal">Source</th>
+              <th className="px-2 py-2 font-normal">Country</th>
               <th className="px-2 py-2 font-normal">Device</th>
               <th className="px-2 py-2 font-normal">Last page</th>
             </tr>
@@ -1039,6 +1189,7 @@ function PeopleView({
                 <td className="px-2 py-2">{dt(p.first_seen)}</td>
                 <td className="px-2 py-2 text-right font-mono">{p.events}</td>
                 <td className="px-2 py-2">{p["utm_source"] || p.ref || "direct"}</td>
+                <td className="px-2 py-2">{p.country ? countryName(p.country) : "—"}</td>
                 <td className="px-2 py-2">
                   {[p["device"], p["tz"]].filter(Boolean).join(" · ") || "—"}
                 </td>
@@ -1061,11 +1212,25 @@ function PersonView({
   onBack: () => void;
   onError: OnError;
 }) {
-  const { data, loading, error } = useLoad(
+  const { data, loading, error, reload } = useLoad(
     () => adminGet<PersonDetail>(`person?pid=${encodeURIComponent(pid)}`),
     [pid],
     onError,
   );
+  const [busy, setBusy] = useState(false);
+  const toggleExcluded = async () => {
+    if (!data?.userId) return;
+    setBusy(true);
+    try {
+      await adminPut("exclusions", { userId: data.userId, excluded: !data.excluded });
+      await reload();
+    } catch (err) {
+      onError(err, () => {});
+    } finally {
+      setBusy(false);
+    }
+  };
+  const countryEv = data?.events.find((e) => e.props && e.props["country"]);
   const u = data?.user;
   const latest = data?.events.find((e) => e.props && (e.props["device"] || e.props["browser"]));
   const lp = latest?.props || {};
@@ -1099,6 +1264,7 @@ function PersonView({
     ],
     ["Landing page", String(fp["first_landing"] || "—")],
     ["Device", [lp["device"], lp["os"], lp["browser"]].filter(Boolean).join(" · ") || "—"],
+    ["Country", countryEv ? countryName(String(countryEv.props?.["country"])) : "—"],
     ["Location (time zone)", String(lp["tz"] || "—")],
     ["Language", String(lp["lang"] || "—")],
     ["Events", String(data?.events.length ?? 0)],
@@ -1112,9 +1278,26 @@ function PersonView({
         <ArrowLeft className="h-4 w-4" /> Back
       </button>
       <Status loading={loading} error={error} />
-      <h2 className="text-lg font-semibold">
-        {u ? u.name || u.email : `Anonymous visitor ${pid.slice(2, 10)}`}
-      </h2>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-lg font-semibold">
+          {u ? u.name || u.email : `Anonymous visitor ${pid.slice(2, 10)}`}
+          {data?.excluded && (
+            <span className="ml-2 rounded-md border border-border px-1.5 py-0.5 text-[11px] font-normal text-muted-foreground">
+              left out of stats
+            </span>
+          )}
+        </h2>
+        {data?.userId && (
+          <button
+            onClick={() => void toggleExcluded()}
+            disabled={busy}
+            className="rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-accent disabled:opacity-60"
+            title="Leave your own or test accounts out of all numbers"
+          >
+            {data.excluded ? "Count in stats again" : "Exclude from stats (me / test account)"}
+          </button>
+        )}
+      </div>
       <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
         {facts.map(([t, v]) => (
           <div key={t} className="rounded-lg border border-border p-3">

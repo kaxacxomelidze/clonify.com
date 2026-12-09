@@ -29,6 +29,7 @@
     "archiver": "^7.0.1",
     "bcryptjs": "^3.0.3",
     "dotenv": "^17.4.2",
+    "geoip-country": "5.0.202611210415",
     "nodemailer": "^10.0.10",
     "pg": "^8.16.3",
     "playwright-core": "^1.44.0",
