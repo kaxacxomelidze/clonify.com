@@ -61,6 +61,7 @@ async function revealNavDropdownLinks(page: Page): Promise<void> {
         await page.waitForTimeout(pauseMs + 150);
       }
     };
+    await markCoveringLayers(page, 'base');
     await withNavigationBlocked(page, async () => {
     for (let i = 0; i < count; i++) {
       try {
@@ -95,12 +96,15 @@ async function revealNavDropdownLinks(page: Page): Promise<void> {
             await page.waitForTimeout(pauseMs);
           }
           await closeOpenDialogs();
+          // Overlays that never flip aria-expanded (Webflow's nav) stay open otherwise.
+          await closeNewCoveringLayers(page, el);
         }
       } catch {
         // Ignore individual hover failures.
       }
     }
     });
+    await clearCoveringMarks(page);
     // Leave no hover menu open: park the pointer on the page edge and close popups.
     const vp = page.viewportSize();
     if (vp) await page.mouse.move(vp.width - 2, Math.round(vp.height * 0.6)).catch(() => {});
@@ -355,6 +359,78 @@ function injectFixedHeaderOffsets(html: string, rules: FixedOffsetRule[]): strin
  * elements inside or wrapping one (carousel slides are product cards), and form submit
  * buttons (a header search form's "Search") all navigate.
  */
+/**
+ * Full-screen interface layers (menu overlays, drawers, modals, backdrops) currently
+ * open over the page. Marks each one with `data-clonyfy-cover` = `tag` the first time
+ * it is seen, and returns how many visible layers carry no baseline mark — i.e. were
+ * opened after `markCoveringLayers(page, 'base')` ran.
+ */
+async function markCoveringLayers(page: Page, tag: 'base' | 'new'): Promise<number> {
+  return page.evaluate((mark: string) => {
+    const vw = window.innerWidth, vh = window.innerHeight;
+    const HINT = /(?:^|[\s_-])(?:nav|menu|overlay|modal|drawer|dialog|backdrop|popup|pop-?over|off-?canvas|lightbox|sidebar|panel)(?=[\s_-]|$)/i;
+    let fresh = 0;
+    for (const el of Array.from(document.body.querySelectorAll<HTMLElement>('*'))) {
+      const r = el.getBoundingClientRect();
+      if (r.width < vw * 0.5 || r.height < vh * 0.5) continue;
+      const ix = Math.max(0, Math.min(vw, r.right) - Math.max(0, r.left));
+      const iy = Math.max(0, Math.min(vh, r.bottom) - Math.max(0, r.top));
+      if (ix * iy < vw * vh * 0.6) continue;
+      const cs = getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) < 0.05) continue;
+      const cls = typeof el.className === 'string' ? el.className : '';
+      const ui = el.matches('[role="dialog"],[role="alertdialog"],[aria-modal="true"],dialog[open],[role="menu"]')
+        || cs.position === 'fixed' || HINT.test(cls) || HINT.test(el.id || '');
+      if (!ui) continue;
+      // Slides of a carousel replace each other by design; that is not a layer left open.
+      if (el.closest('[class*="splide"],[class*="swiper"],[class*="slick"],[class*="carousel"],[class*="slider"],[class*="slideshow"]')) continue;
+      if (el.hasAttribute('data-clonyfy-cover')) {
+        if (el.getAttribute('data-clonyfy-cover') !== 'base') fresh++;
+        continue;
+      }
+      el.setAttribute('data-clonyfy-cover', mark);
+      if (mark !== 'base') fresh++;
+    }
+    return fresh;
+  }, tag).catch(() => 0);
+}
+
+/**
+ * After a capture click, put the page back at rest: a menu / drawer / modal the click
+ * opened (Webflow's nav never flips aria-expanded, so attribute checks miss it) would
+ * otherwise cover the page in the snapshot and in every canvas frame captured later.
+ * Tries Escape, then the same toggle again. Returns true when the page is clear.
+ */
+async function closeNewCoveringLayers(page: Page, toggle?: ReturnType<Page['locator']> | null): Promise<boolean> {
+  if (!(await markCoveringLayers(page, 'new'))) return true;
+  const vp = page.viewportSize();
+  if (vp) await page.mouse.move(vp.width - 2, Math.round(vp.height * 0.6)).catch(() => {});
+  await page.keyboard.press('Escape').catch(() => {});
+  await page.waitForTimeout(700);
+  if (!(await markCoveringLayers(page, 'new'))) return true;
+  if (toggle) {
+    await toggle.click({ timeout: 1500, force: true, noWaitAfter: true }).catch(() => {});
+    await page.waitForTimeout(900);
+    if (!(await markCoveringLayers(page, 'new'))) return true;
+  }
+  logger.debug('  [REST] a layer opened by a capture click stayed open');
+  return false;
+}
+
+/** Clears the marks `markCoveringLayers` left in the page. */
+async function clearCoveringMarks(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    document.querySelectorAll('[data-clonyfy-cover]').forEach((el) => el.removeAttribute('data-clonyfy-cover'));
+  }).catch(() => {});
+}
+
+/** A control that opens the site's menu / drawer / popup rather than changing content. */
+function isMenuToggle(el: Element): boolean {
+  if (el.closest('[aria-haspopup]:not([aria-haspopup="false"]),.w-nav-button,[class*="hamburger" i],[class*="burger" i],[class*="menu-button" i],[class*="menu-toggle" i],[class*="nav-toggle" i]')) return true;
+  const label = `${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''}`;
+  return /\b(?:menu|navigation|open nav)\b/i.test(label);
+}
+
 function isSafeClickTarget(el: Element): boolean {
   const realLink = (a: Element | null) => {
     if (!a) return false;
@@ -795,7 +871,7 @@ export function bakeStaticMediaVisibility(html: string): string {
   out = stripRevealClasses(out);
 
   // `UI` = not inside an interface layer that stays hidden until opened.
-  const UI = ':not([data-clonyfy-ui-hidden]):not([data-clonyfy-ui-hidden] *):not([data-clonyfy-state-hidden]):not([data-clonyfy-state-hidden] *):not([data-clonyfy-crossfade]):not([data-clonyfy-crossfade] *)';
+  const UI = ':not([data-clonyfy-ui-hidden]):not([data-clonyfy-ui-hidden] *):not([data-clonyfy-state-hidden]):not([data-clonyfy-state-hidden] *):not([data-clonyfy-crossfade]):not([data-clonyfy-crossfade] *):not([data-clonyfy-rest-hidden="1"]):not([data-clonyfy-rest-hidden="1"] *)';
   const bakeCss = `<style id="clonyfy-static-media-bake">
 html,body,#__next,#root{opacity:1!important;visibility:visible!important}
 html.js,html.no-js,body.preload,body.loading,body.no-js{opacity:1!important;visibility:visible!important}
@@ -2057,14 +2133,20 @@ export async function capturePage(
           if (attrs.some((a) => el.getAttribute(a) === 'true')) el.setAttribute('data-clonyfy-rest-active', '');
         });
       }, ACTIVE_ATTRS).catch(() => {});
+      await markCoveringLayers(page, 'base');
       for (const target of clickTargets) {
         try {
           const el = await page.locator(`${target.selector}`).nth(target.idx);
           if (!(await el.evaluate(isSafeClickTarget).catch(() => false))) continue;
+          // Menu / popup toggles surface no API calls, and the layer they open would
+          // be frozen over the page (a Webflow nav overlay covered a 3D hero).
+          if (await el.evaluate(isMenuToggle).catch(() => true)) continue;
           await el.click({ timeout: 2000, force: true, noWaitAfter: true });
           await page.waitForTimeout(300);
+          await closeNewCoveringLayers(page, el);
         } catch { /* click may fail on hidden/stale element */ }
       }
+      await clearCoveringMarks(page);
       const restIdle = page.locator('[data-clonyfy-rest-active]');
       const restCount = Math.min(await restIdle.count().catch(() => 0), 12);
       for (let k = 0; k < restCount; k++) {
