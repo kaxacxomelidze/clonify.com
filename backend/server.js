@@ -2062,13 +2062,13 @@ const _mirrorIndexCache = new Map(); // outDir → { exp, targetOrigin, byPath }
 async function previewMirrorIndex(outDir) {
   const hit = _mirrorIndexCache.get(outDir);
   if (hit && hit.exp > Date.now()) return hit;
-  const { originalByRelPath, targetOrigin } = await buildPreviewAssetContext(outDir);
+  const { assetSources, targetOrigin } = await buildPreviewAssetContext(outDir);
   const origin = String(targetOrigin || '').replace(/\/$/, '');
   const byPath = new Map();
   // Captured files from OTHER domains (CDN fonts/CSS/images) are served under
   // /__clonyfy_cdn/<host>/<path>: live CDNs often refuse fonts to foreign origins.
   const cdnByUrl = new Map(); // absolute original URL (with and without query) → mirror path
-  for (const [relPath, original] of Object.entries(originalByRelPath || {})) {
+  for (const [relPath, original] of assetSources || []) {
     let u;
     try { u = new URL(original); } catch { continue; }
     if (!/^https?:$/.test(u.protocol)) continue;
@@ -2888,6 +2888,10 @@ async function buildPreviewAssetContext(outDir) {
   const prefix = `/api/asset?outDir=${encodeURIComponent(outDir)}&assetToken=${cloneAssetToken(outDir)}&path=`;
   const map = {};
   const originalByRelPath = {};
+  // Every original address of every captured file. One file is often saved under two
+  // addresses (cdn.x.com and public.x.com serve the same model): originalByRelPath keeps
+  // only the last, so the preview mirror lost the address the home page asks for.
+  const assetSources = [];
   const manifestData = await readCloneFile(outDir, 'manifest.json').catch(() => null);
   const manifest = manifestData ? safeJsonParse(manifestData.toString('utf8'), null) : null;
   // Clones salvaged without a manifest still know their site (clone record).
@@ -2901,12 +2905,13 @@ async function buildPreviewAssetContext(outDir) {
       const assetRel = local.replace(/^\/+/, '');
       const target = `${prefix}${encodeURIComponent(assetRel)}`;
       originalByRelPath[assetRel] = original;
+      assetSources.push([assetRel, original]);
       addAssetMapVariants(map, original, target);
       addAssetMapVariants(map, local, target);
       addAssetMapVariants(map, local.replace(/^\/+/, ''), target);
     }
   }
-  return { map, targetOrigin, originalByRelPath, aliasHosts };
+  return { map, targetOrigin, originalByRelPath, assetSources, aliasHosts };
 }
 
 /**
@@ -2985,11 +2990,11 @@ const _jsRemapCache = new Map(); // outDir → { exp, byName, byPath }
 async function previewJsRemap(outDir) {
   const hit = _jsRemapCache.get(outDir);
   if (hit && hit.exp > Date.now()) return hit;
-  const { originalByRelPath, targetOrigin } = await buildPreviewAssetContext(outDir);
+  const { assetSources, targetOrigin } = await buildPreviewAssetContext(outDir);
   const byName = new Map();
   const byPath = new Map();
   const ambiguous = new Set();
-  for (const [relPath, original] of Object.entries(originalByRelPath || {})) {
+  for (const [relPath, original] of assetSources || []) {
     let u;
     try { u = new URL(original); } catch { continue; }
     if (!/\.(m?js|css)$/i.test(u.pathname)) continue;
