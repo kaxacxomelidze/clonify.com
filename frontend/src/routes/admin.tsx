@@ -25,6 +25,7 @@ import {
   type FunnelRow,
 } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { AnalyticsTab } from "@/components/admin/analytics-tab";
 
 export const Route = createFileRoute("/admin")({
   head: () => ({
@@ -50,9 +51,10 @@ const FUNNEL_LABELS: Record<string, string> = {
   subscription_ended: "Subscriptions ended",
 };
 
-type Tab = "overview" | "users" | "payments" | "clones" | "errors";
+type Tab = "overview" | "analytics" | "users" | "payments" | "clones" | "errors";
 const TABS: Array<[Tab, string]> = [
   ["overview", "Overview"],
+  ["analytics", "Analytics"],
   ["users", "Users"],
   ["payments", "Payments"],
   ["clones", "Clones"],
@@ -192,6 +194,7 @@ function AdminPage() {
         </nav>
         <div className="mt-6">
           {tab === "overview" && <Overview onUnauthorized={onUnauthorized} />}
+          {tab === "analytics" && <AnalyticsTab onUnauthorized={onUnauthorized} />}
           {tab === "users" && (
             <AdminTable<AdminUserRow>
               kind="users"

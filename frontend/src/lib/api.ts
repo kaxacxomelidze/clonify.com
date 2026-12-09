@@ -336,7 +336,122 @@ export type FunnelEvent =
   | "downsell_viewed"
   | "onboarding_question_1"
   | "onboarding_question_2"
-  | "onboarding_question_3";
+  | "onboarding_question_3"
+  | "click";
+
+const SESSION_KEY = "clonyfy_session";
+const ATTRIBUTION_KEY = "clonyfy_first_touch";
+const SESSION_IDLE_MS = 30 * 60 * 1000;
+
+/** A visit: new after 30 minutes without any event (same rule as Mixpanel/GA). */
+function getSessionId(): string {
+  try {
+    const now = Date.now();
+    const raw = localStorage.getItem(SESSION_KEY);
+    const cur = raw ? (JSON.parse(raw) as { id?: string; last?: number }) : null;
+    const id =
+      cur?.id && cur.last && now - cur.last < SESSION_IDLE_MS
+        ? cur.id
+        : globalThis.crypto?.randomUUID?.() || `s_${now}_${Math.random().toString(36).slice(2)}`;
+    localStorage.setItem(SESSION_KEY, JSON.stringify({ id, last: now }));
+    return id;
+  } catch {
+    return "";
+  }
+}
+
+function hostOf(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./, "").toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
+/** First-touch source (kept forever) plus this visit's UTM tags when present. */
+function attribution(): Record<string, string> {
+  const out: Record<string, string> = {};
+  try {
+    const q = new URLSearchParams(location.search);
+    const utm: Record<string, string> = {};
+    for (const k of ["utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content"]) {
+      const v = q.get(k);
+      if (v) utm[k] = v.slice(0, 100);
+    }
+    const ref = hostOf(document.referrer);
+    const external = ref && ref !== location.hostname.replace(/^www\./, "") ? ref : "";
+    let first: Record<string, string> | null = null;
+    try {
+      first = JSON.parse(localStorage.getItem(ATTRIBUTION_KEY) || "null");
+    } catch {
+      first = null;
+    }
+    if (!first) {
+      first = { ...utm, ref_domain: external || "", landing: location.pathname };
+      localStorage.setItem(ATTRIBUTION_KEY, JSON.stringify(first));
+    }
+    Object.assign(out, utm);
+    if (external) out["ref_domain"] = external;
+    for (const k of ["utm_source", "utm_medium", "utm_campaign", "ref_domain", "landing"]) {
+      if (first[k]) out[`first_${k}`] = first[k];
+    }
+    if (!out["utm_source"] && first["utm_source"]) out["utm_source"] = first["utm_source"];
+    if (!out["ref_domain"] && first["ref_domain"]) out["ref_domain"] = first["ref_domain"];
+  } catch {
+    /* ignore */
+  }
+  return out;
+}
+
+let deviceCache: Record<string, string> | null = null;
+function deviceProps(): Record<string, string> {
+  if (deviceCache) return deviceCache;
+  const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
+  const device = /iPad|Tablet/i.test(ua)
+    ? "tablet"
+    : /Mobi|Android|iPhone/i.test(ua)
+      ? "mobile"
+      : "desktop";
+  const browser = /Edg\//.test(ua)
+    ? "Edge"
+    : /OPR\/|Opera/.test(ua)
+      ? "Opera"
+      : /SamsungBrowser/.test(ua)
+        ? "Samsung"
+        : /Firefox\//.test(ua)
+          ? "Firefox"
+          : /Chrome\//.test(ua)
+            ? "Chrome"
+            : /Safari\//.test(ua)
+              ? "Safari"
+              : "Other";
+  const os = /Windows/.test(ua)
+    ? "Windows"
+    : /iPhone|iPad|iPod/.test(ua)
+      ? "iOS"
+      : /Mac OS X/.test(ua)
+        ? "macOS"
+        : /Android/.test(ua)
+          ? "Android"
+          : /Linux/.test(ua)
+            ? "Linux"
+            : "Other";
+  let tz = "";
+  try {
+    tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+  } catch {
+    tz = "";
+  }
+  deviceCache = {
+    device,
+    browser,
+    os,
+    tz,
+    lang: (typeof navigator !== "undefined" && navigator.language) || "",
+    screen: typeof screen !== "undefined" ? `${screen.width}x${screen.height}` : "",
+  };
+  return deviceCache;
+}
 
 const trackedOnce = new Set<string>();
 
@@ -346,6 +461,7 @@ const trackedOnce = new Set<string>();
  */
 export function track(event: FunnelEvent, props?: Record<string, unknown>, once = true) {
   try {
+    if (typeof location !== "undefined" && location.pathname.startsWith("/admin")) return;
     if (once) {
       if (trackedOnce.has(event)) return;
       trackedOnce.add(event);
@@ -355,7 +471,13 @@ export function track(event: FunnelEvent, props?: Record<string, unknown>, once 
       body: {
         event,
         anonId: getAnonId(),
-        props: props || null,
+        // Event props first: the server keeps at most 30 keys.
+        props: {
+          ...(props || {}),
+          session_id: getSessionId(),
+          ...deviceProps(),
+          ...attribution(),
+        },
         path: typeof location !== "undefined" ? location.pathname : null,
         referrer: typeof document !== "undefined" ? document.referrer : null,
       },

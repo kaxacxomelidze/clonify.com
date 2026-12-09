@@ -37,7 +37,8 @@ import { svgToFigmaScene, slimFigmaSceneForTransport } from './lib/figmaSceneGra
 import { buildVisibilityPatchHtml, buildScrollAnimationsPatchHtml, bakeStaticMediaVisibilityHtml, restoreUiLayerClasses, stripTrackingNoscript, localizeSvgSpriteRefs } from './lib/cloneServePatches.js';
 import { buildPreviewNavigationScript, buildInteractionRuntimeScript, buildAnimationRuntimeScript, buildLiveBridgeScript } from './lib/clonePreviewRuntime.js';
 import { getThemeModel, buildThemeEngineModule, stripThemeArtifacts, applyThemeScriptToHtml } from './lib/themeModels.js';
-import { ensureLocalSchema, claimWebhookEvent, releaseWebhookEvent, purgeCloneArtifacts, insertTrackEvent, getFunnelCounts } from './local-supabase-compat.js';
+import { ensureLocalSchema, claimWebhookEvent, releaseWebhookEvent, purgeCloneArtifacts, insertTrackEvent, getFunnelCounts, getPool as getLocalPool } from './local-supabase-compat.js';
+import { ensureAnalyticsSchema, handleAdminAnalytics } from './lib/analytics.js';
 import {
   whopPlanId, planFromWhopPlanId, whopUnavailableReason, whopConfigured, createWhopCheckout,
   retrieveWhopMembership, cancelWhopMembership, whopManageUrl, verifyWhopWebhook,
@@ -8002,6 +8003,9 @@ async function handleRequest(req, res) {
     });
   }
 
+  // GET /api/admin/analytics/{overview,event,steps,live,people,person,retention} — lib/analytics.js
+  if (await handleAdminAnalytics(req, res, url, { isAdmin, json, pool: getLocalPool() })) return;
+
   // GET /api/admin/analytics/funnel — self-hosted funnel counts (admin only).
   if (req.method === 'GET' && url.pathname === '/api/admin/analytics/funnel') {
     if (!isAdmin(req)) return json(res, { error: 'Unauthorized' }, 401);
@@ -8237,7 +8241,7 @@ async function handleRequest(req, res) {
       'landing_view', 'signup_view', 'onboarding_started', 'onboarding_completed',
       'paywall_viewed', 'checkout_started', 'purchase_view', 'downsell_viewed',
       'onboarding_question_1', 'onboarding_question_2', 'onboarding_question_3',
-      'page_view', 'clone_started',
+      'page_view', 'clone_started', 'click',
       // older names, still accepted so history keeps reading
       'onboarding', 'paywall_view',
     ]);
@@ -8248,11 +8252,12 @@ async function handleRequest(req, res) {
     let props = body.props && typeof body.props === 'object' && !Array.isArray(body.props) ? body.props : null;
     if (props) {
       // Small, flat props only.
-      props = Object.fromEntries(Object.entries(props).slice(0, 20)
+      props = Object.fromEntries(Object.entries(props).slice(0, 30)
         .filter(([, v]) => v === null || ['string', 'number', 'boolean'].includes(typeof v))
         .map(([k, v]) => [String(k).slice(0, 40), typeof v === 'string' ? v.slice(0, 200) : v]));
     }
     const path = typeof body.path === 'string' ? body.path.slice(0, 300) : null;
+    if (path && path.startsWith('/admin')) return json(res, { ok: true }); // own admin traffic isn't analytics
     const referrer = typeof body.referrer === 'string' ? body.referrer.slice(0, 300) : null;
     await trackServerEvent(name, { user, anonId, props, path, referrer, ip });
     return json(res, { ok: true });
@@ -9757,6 +9762,7 @@ async function ensureInit() {
 
   try {
     await ensureLocalSchema();
+    await ensureAnalyticsSchema(getLocalPool()).catch((err) => console.error('[analytics] schema:', err.message));
     const users = await getAllUsers();
     console.log(`[DB] Local PostgreSQL connected (${users.length} users).`);
   } catch (dbErr) {

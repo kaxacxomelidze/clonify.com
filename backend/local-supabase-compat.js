@@ -14,7 +14,7 @@ types.setTypeParser(1700, (value) => Number(value));
 
 let _pool = null;
 
-function getPool() {
+export function getPool() {
   if (_pool) return _pool;
 
   _pool = new Pool({

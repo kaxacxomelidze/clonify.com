@@ -135,6 +135,37 @@ function RootComponent() {
     track("page_view", { source: "clonyfy_app", pathname }, false);
   }, [pathname]);
 
+  // Click autocapture: what people press (button/link text, never input values).
+  useEffect(() => {
+    let last = 0;
+    let sent = 0;
+    const onClick = (e: MouseEvent) => {
+      const el = (e.target as Element | null)?.closest?.("a,button,[role=button],summary");
+      if (!el || el.closest("[data-no-track]")) return;
+      const now = Date.now();
+      if (now - last < 300 || sent >= 300) return;
+      last = now;
+      sent++;
+      const text = (el.getAttribute("aria-label") || (el as HTMLElement).innerText || "")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 60);
+      const href = el instanceof HTMLAnchorElement ? el.getAttribute("href") || "" : "";
+      track(
+        "click",
+        {
+          text,
+          href: href.slice(0, 150),
+          tag: el.tagName.toLowerCase(),
+          pathname: location.pathname,
+        },
+        false,
+      );
+    };
+    document.addEventListener("click", onClick, { capture: true, passive: true });
+    return () => document.removeEventListener("click", onClick, { capture: true });
+  }, []);
+
   return (
     <QueryClientProvider client={queryClient}>
       <AuthProvider>
