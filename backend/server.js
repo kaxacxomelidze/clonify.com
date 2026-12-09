@@ -40,6 +40,10 @@ import { getThemeModel, buildThemeEngineModule, stripThemeArtifacts, applyThemeS
 import { ensureLocalSchema, claimWebhookEvent, releaseWebhookEvent, purgeCloneArtifacts, insertTrackEvent, getFunnelCounts, getPool as getLocalPool } from './local-supabase-compat.js';
 import { ensureAnalyticsSchema, handleAdminAnalytics, isBotUserAgent, withCountry } from './lib/analytics.js';
 import {
+  loadAdminSecurity, adminSecurityReady, adminTokenEpoch, twoFactorEnabled, isRevokedNonce, revokeNonce,
+  bumpEpoch, verifyAdminCode, startTwoFactorSetup, confirmTwoFactorSetup, disableTwoFactor, recentAdminActivity,
+} from './lib/admin-security.js';
+import {
   whopPlanId, planFromWhopPlanId, whopUnavailableReason, whopConfigured, createWhopCheckout,
   retrieveWhopMembership, cancelWhopMembership, whopManageUrl, verifyWhopWebhook,
   listRecentWhopPayments, retrieveWhopPayment, cleanWhopAffiliateCode, WHOP_AFFILIATE_WINDOW_MS, lookupWhopUser,
@@ -136,7 +140,8 @@ function base64UrlDecode(input) {
 }
 
 function signAdminPayload(payload) {
-  return createHmac('sha256', `${ADMIN_PASSWORD || ''}:${PASSWORD_PEPPER}`)
+  // The epoch is part of the key: "sign out everywhere" changes it and ends every token.
+  return createHmac('sha256', `${ADMIN_PASSWORD || ''}:${PASSWORD_PEPPER}:${adminTokenEpoch()}`)
     .update(payload)
     .digest('base64url');
 }
@@ -149,20 +154,25 @@ function createAdminToken() {
   return `adm1.${payload}.${signAdminPayload(payload)}`;
 }
 
-function verifySignedAdminToken(token) {
-  if (!ADMIN_PASSWORD || !String(token || '').startsWith('adm1.')) return false;
+function readSignedAdminToken(token) {
+  if (!ADMIN_PASSWORD || !adminSecurityReady() || !String(token || '').startsWith('adm1.')) return null;
   const parts = String(token).split('.');
   if (parts.length !== 3 || !parts[1] || !parts[2]) return false;
   const expected = signAdminPayload(parts[1]);
   const got = Buffer.from(parts[2]);
   const exp = Buffer.from(expected);
-  if (got.length !== exp.length || !timingSafeEqual(got, exp)) return false;
+  if (got.length !== exp.length || !timingSafeEqual(got, exp)) return null;
   try {
     const payload = JSON.parse(base64UrlDecode(parts[1]));
-    return Number(payload.exp || 0) > Date.now();
+    if (!(Number(payload.exp || 0) > Date.now()) || isRevokedNonce(payload.nonce)) return null;
+    return payload;
   } catch {
-    return false;
+    return null;
   }
+}
+
+function verifySignedAdminToken(token) {
+  return !!readSignedAdminToken(token);
 }
 
 function _loadAdminSessions() {
@@ -2134,6 +2144,12 @@ function renderLivePreviewHtml(html, outDir, { routes = [], livePath = '/', targ
 }
 
 /** Paths a preview-only host may serve; everything else 404s there. */
+function isThirdPartyContentPath(pathname) {
+  return pathname === '/api/page' || pathname === '/api/asset' || pathname === '/api/share-page'
+    || pathname === '/api/live-page' || pathname === '/api/live-proxy'
+    || pathname.startsWith('/api/live-site/') || pathname.startsWith('/_assets/');
+}
+
 function isPreviewSurfacePath(pathname) {
   return pathname === '/api/page' || pathname === '/api/asset' || pathname === '/api/health'
     || pathname.startsWith('/_assets/');
@@ -5262,7 +5278,13 @@ async function handleRequest(req, res) {
   if (req.headers['x-forwarded-proto'] === 'https') {
     res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   }
-  res.setHeader('Content-Security-Policy', contentSecurityPolicyForPath(url.pathname));
+  let csp = contentSecurityPolicyForPath(url.pathname);
+  // Cloned pages and files are someone else's HTML/JS/SVG. Off the isolated preview host
+  // they run in an opaque origin, so they can never read this site's sign-ins (admin included).
+  if (previewOriginUrl() && !isPreviewHostRequest(req) && !isLoopbackRequest(req) && isThirdPartyContentPath(url.pathname)) {
+    csp += '; sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads';
+  }
+  res.setHeader('Content-Security-Policy', csp);
   if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
 
   // Product UI lives in the separate Frontend app. This server is API + cloner only.
@@ -7961,19 +7983,67 @@ async function handleRequest(req, res) {
 
   if (req.method === 'POST' && url.pathname === '/api/admin/auth') {
     if (!checkRateLimit(`admin_login:${ip}`, 5, 300000)) return json(res, { error: 'Too many attempts. Try again in 5 minutes.' }, 429);
-    const { password } = await readJsonBody(req);
+    const { password, code } = await readJsonBody(req);
     if (!ADMIN_PASSWORD) return json(res, { error: 'Admin login is disabled because ADMIN_PASSWORD is missing on this server. Add it in your hosting environment variables, then redeploy/restart.' }, 503);
     const pwBuf = createHash('sha256').update(String(password || '')).digest();
     const adminBuf = createHash('sha256').update(ADMIN_PASSWORD).digest();
-    if (!password || !timingSafeEqual(pwBuf, adminBuf)) return json(res, { error: 'Wrong password' }, 401);
+    const ua = String(req.headers['user-agent'] || '').slice(0, 160);
+    if (!password || !timingSafeEqual(pwBuf, adminBuf)) {
+      audit(null, 'admin', 'admin_login_failed', `wrong password · ${ua}`, ip);
+      return json(res, { error: 'Wrong password' }, 401);
+    }
+    if (!adminSecurityReady()) return json(res, { error: 'Server is starting — try again in a moment.' }, 503);
+    if (twoFactorEnabled()) {
+      if (!code) return json(res, { error: 'Enter the 6-digit code from your authenticator app.', needsCode: true }, 401);
+      if (!(await verifyAdminCode(code))) {
+        audit(null, 'admin', 'admin_login_failed', `wrong code · ${ua}`, ip);
+        return json(res, { error: 'Wrong or expired code.', needsCode: true }, 401);
+      }
+    }
+    audit(null, 'admin', 'admin_login', `${twoFactorEnabled() ? 'password + code' : 'password only'} · ${ua}`, ip);
     const token = createAdminToken();
     return json(res, { token });
   }
 
   if (req.method === 'POST' && url.pathname === '/api/admin/logout') {
-    adminSessions.delete(req.headers['x-admin-token'] || '');
+    const t = req.headers['x-admin-token'] || '';
+    adminSessions.delete(t);
     _persistAdminSessions();
+    // Signed tokens are self-contained, so a sign-out has to be remembered until it expires.
+    const payload = readSignedAdminToken(t);
+    if (payload) {
+      await revokeNonce(payload.nonce, payload.exp);
+      audit(null, 'admin', 'admin_logout', '', ip);
+    }
     return json(res, { ok: true });
+  }
+
+  if (url.pathname.startsWith('/api/admin/security') || url.pathname.startsWith('/api/admin/2fa')) {
+    if (!isAdmin(req)) return json(res, { error: 'Unauthorized' }, 401);
+    if (req.method === 'GET' && url.pathname === '/api/admin/security') {
+      return json(res, { twoFactor: twoFactorEnabled(), activity: await recentAdminActivity().catch(() => []) });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/admin/security/logout-all') {
+      await bumpEpoch();
+      audit(null, 'admin', 'admin_logout_all', '', ip);
+      return json(res, { ok: true });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/admin/2fa/setup') {
+      if (twoFactorEnabled()) return json(res, { error: 'Two-step sign-in is already on.' }, 409);
+      return json(res, await startTwoFactorSetup());
+    }
+    if (req.method === 'POST' && (url.pathname === '/api/admin/2fa/enable' || url.pathname === '/api/admin/2fa/disable')) {
+      if (!checkRateLimit(`admin_2fa:${ip}`, 10, 300000)) return json(res, { error: 'Too many attempts. Try again in 5 minutes.' }, 429);
+      const { code } = await readJsonBody(req);
+      const enabling = url.pathname.endsWith('/enable');
+      const ok = enabling ? await confirmTwoFactorSetup(code) : await disableTwoFactor(code);
+      if (!ok) return json(res, { error: 'Wrong or expired code — check the time on your phone and try again.' }, 400);
+      // Tokens issued under the old rule end; this browser gets a fresh one.
+      await bumpEpoch();
+      audit(null, 'admin', enabling ? 'admin_2fa_on' : 'admin_2fa_off', '', ip);
+      return json(res, { ok: true, twoFactor: twoFactorEnabled(), token: createAdminToken() });
+    }
+    return json(res, { error: 'Not found' }, 404);
   }
 
   if (req.method === 'GET' && url.pathname === '/api/admin/stats') {
@@ -8410,8 +8480,13 @@ async function handleRequest(req, res) {
     if (!isAdmin(req)) return json(res, { error: 'Unauthorized' }, 401);
     const raw = getCachedSettings();
     const stripe = getStripeSettings(raw);
+    // Internal rows (clone files, admin sign-in state) never leave the server; secrets go out masked.
+    const visible = Object.fromEntries(Object.entries(raw).filter(([k]) => !k.includes(':') && !k.startsWith('admin_') && !k.startsWith('analytics_')));
+    for (const k of ['smtp_pass', 'stripe_secret_key', 'stripe_webhook_secret', 'google_client_secret', 'github_client_secret']) {
+      if (visible[k]) visible[k] = SECRET_MASK;
+    }
     const body = {
-      ...raw,
+      ...visible,
       stripe_publishable_key: raw.stripe_publishable_key || stripe.stripe_publishable_key,
       stripe_secret_key_configured: !!stripe.stripe_secret_key,
       stripe_webhook_secret_configured: !!stripe.stripe_webhook_secret,
@@ -9767,6 +9842,7 @@ async function ensureInit() {
   try {
     await ensureLocalSchema();
     await ensureAnalyticsSchema(getLocalPool()).catch((err) => console.error('[analytics] schema:', err.message));
+    await loadAdminSecurity(getLocalPool()).catch((err) => console.error('[admin] security state:', err.message));
     const users = await getAllUsers();
     console.log(`[DB] Local PostgreSQL connected (${users.length} users).`);
   } catch (dbErr) {

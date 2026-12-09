@@ -12,6 +12,7 @@ import {
 import {
   ApiError,
   adminLogin,
+  adminLogout,
   fetchAdminFunnel,
   fetchAdminList,
   fetchAdminStats,
@@ -26,10 +27,15 @@ import {
 } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { AnalyticsTab } from "@/components/admin/analytics-tab";
+import { SecurityTab } from "@/components/admin/security-tab";
 
 export const Route = createFileRoute("/admin")({
   head: () => ({
-    meta: [{ title: "Admin — Clonyfy" }, { name: "robots", content: "noindex" }],
+    meta: [
+      { title: "Admin — Clonyfy" },
+      { name: "robots", content: "noindex, nofollow" },
+      { name: "referrer", content: "no-referrer" },
+    ],
   }),
   component: AdminPage,
 });
@@ -51,7 +57,7 @@ const FUNNEL_LABELS: Record<string, string> = {
   subscription_ended: "Subscriptions ended",
 };
 
-type Tab = "overview" | "analytics" | "users" | "payments" | "clones" | "errors";
+type Tab = "overview" | "analytics" | "users" | "payments" | "clones" | "errors" | "security";
 const TABS: Array<[Tab, string]> = [
   ["overview", "Overview"],
   ["analytics", "Analytics"],
@@ -59,6 +65,7 @@ const TABS: Array<[Tab, string]> = [
   ["payments", "Payments"],
   ["clones", "Clones"],
   ["errors", "Errors"],
+  ["security", "Security"],
 ];
 
 function money(n: number, currency = "USD") {
@@ -90,6 +97,8 @@ function AdminPage() {
   const [authed, setAuthed] = useState(false);
   const [checking, setChecking] = useState(true);
   const [password, setPassword] = useState("");
+  const [code, setCode] = useState("");
+  const [needsCode, setNeedsCode] = useState(false);
   const [loginError, setLoginError] = useState("");
   const [loginBusy, setLoginBusy] = useState(false);
   const [tab, setTab] = useState<Tab>("overview");
@@ -110,10 +119,19 @@ function AdminPage() {
     setLoginError("");
     setLoginBusy(true);
     try {
-      await adminLogin(password);
+      await adminLogin(password, needsCode ? code : undefined);
       setPassword("");
+      setCode("");
+      setNeedsCode(false);
       setAuthed(true);
     } catch (err) {
+      const wantsCode =
+        err instanceof ApiError && !!(err.data as { needsCode?: boolean } | undefined)?.needsCode;
+      if (wantsCode && !needsCode) {
+        setNeedsCode(true);
+        return;
+      }
+      setCode("");
       setLoginError(err instanceof ApiError ? err.message : "Login failed.");
     } finally {
       setLoginBusy(false);
@@ -122,6 +140,11 @@ function AdminPage() {
 
   const onUnauthorized = useCallback(() => {
     setAdminToken(null);
+    setAuthed(false);
+  }, []);
+
+  const onLogout = useCallback(() => {
+    void adminLogout();
     setAuthed(false);
   }, []);
 
@@ -136,20 +159,39 @@ function AdminPage() {
         >
           <h1 className="text-lg font-semibold">Clonyfy admin</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Enter the admin password to continue.
+            {needsCode
+              ? "Enter the 6-digit code from your authenticator app."
+              : "Enter the admin password to continue."}
           </p>
-          <input
-            type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            placeholder="Admin password"
-            autoFocus
-            className="mt-5 w-full rounded-xl border border-border bg-background px-4 py-3 text-sm outline-none focus:border-foreground/40"
-          />
+          {needsCode ? (
+            <input
+              key="code"
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              pattern="[0-9 ]*"
+              maxLength={7}
+              value={code}
+              onChange={(e) => setCode(e.target.value.replace(/[^0-9]/g, ""))}
+              placeholder="123456"
+              autoFocus
+              className="mt-5 w-full rounded-xl border border-border bg-background px-4 py-3 text-center font-mono text-lg tracking-[0.4em] outline-none focus:border-foreground/40"
+            />
+          ) : (
+            <input
+              key="password"
+              type="password"
+              autoComplete="current-password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="Admin password"
+              autoFocus
+              className="mt-5 w-full rounded-xl border border-border bg-background px-4 py-3 text-sm outline-none focus:border-foreground/40"
+            />
+          )}
           {loginError && <p className="mt-3 text-sm text-destructive">{loginError}</p>}
           <button
             type="submit"
-            disabled={loginBusy || !password}
+            disabled={loginBusy || !password || (needsCode && code.length !== 6)}
             className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-foreground py-3 text-sm font-semibold text-background disabled:opacity-60"
           >
             {loginBusy && <Loader2 className="h-4 w-4 animate-spin" />} Sign in
@@ -165,7 +207,7 @@ function AdminPage() {
         <header className="flex flex-wrap items-center justify-between gap-3">
           <h1 className="text-xl font-semibold tracking-tight">Admin dashboard</h1>
           <button
-            onClick={onUnauthorized}
+            onClick={onLogout}
             className="inline-flex h-9 items-center gap-2 rounded-lg border border-border px-3 text-sm hover:bg-accent"
           >
             <LogOut className="h-4 w-4" /> Log out
@@ -195,6 +237,7 @@ function AdminPage() {
         <div className="mt-6">
           {tab === "overview" && <Overview onUnauthorized={onUnauthorized} />}
           {tab === "analytics" && <AnalyticsTab onUnauthorized={onUnauthorized} />}
+          {tab === "security" && <SecurityTab onUnauthorized={onUnauthorized} />}
           {tab === "users" && (
             <AdminTable<AdminUserRow>
               kind="users"

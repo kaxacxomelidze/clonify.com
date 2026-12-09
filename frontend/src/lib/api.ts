@@ -540,14 +540,40 @@ export type AdminStats = {
 };
 export type FunnelRow = { name: string; total: number; uniques: number };
 
-export async function adminLogin(password: string) {
+export async function adminLogin(password: string, code?: string) {
   const r = await apiFetch<{ token: string }>("/api/admin/auth", {
     method: "POST",
     auth: false,
-    body: { password },
+    body: code ? { password, code } : { password },
+    retries: 0,
   });
   setAdminToken(r.token);
   return r;
+}
+
+/** Ends this admin token on the server too, not just in this browser. */
+export async function adminLogout() {
+  const token = getAdminToken();
+  setAdminToken(null);
+  if (!token) return;
+  await apiFetch("/api/admin/logout", {
+    method: "POST",
+    auth: false,
+    headers: { "X-Admin-Token": token },
+    retries: 0,
+  }).catch(() => {});
+}
+
+export type AdminActivity = { action: string; details: string; ip: string; at: string };
+
+export function adminSecurityCall<T>(path: string, body?: unknown) {
+  return apiFetch<T>(`/api/admin/${path}`, {
+    method: body === undefined ? "GET" : "POST",
+    auth: false,
+    headers: { "X-Admin-Token": getAdminToken() },
+    retries: 0,
+    ...(body === undefined ? {} : { body }),
+  });
 }
 
 export async function fetchAdminStats() {
