@@ -536,6 +536,48 @@ export function stripRevealClasses(html: string): string {
  * Runs in the page (self-contained). Called before the visibility pass and again right
  * before serialization when the nav recorder reloaded the page and the marks were lost.
  */
+/** Marks (confirm=false) or confirms (confirm=true) first-viewport layers hidden at rest. */
+function markRestHiddenAboveFold(confirm: boolean): number {
+  const ATTR = 'data-clonyfy-rest-hidden';
+  const SKIP = '[data-clonyfy-st],[data-clonyfy-sr],[data-clonyfy-anim],[data-aos],[data-framer-appear-id],[data-clonyfy-ui-hidden]';
+  const vh = Math.max(1, window.innerHeight);
+  const hiddenNow = (el: Element): boolean => {
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none') return false;
+    const parent = el.parentElement;
+    const parentHidden = !!parent && (getComputedStyle(parent).visibility === 'hidden' || parseFloat(getComputedStyle(parent).opacity) <= 0.01);
+    if (parentHidden) return false; // only the root of a hidden subtree
+    return cs.visibility === 'hidden' || parseFloat(cs.opacity) <= 0.01;
+  };
+  const aboveFold = (el: Element): boolean => {
+    const r = el.getBoundingClientRect();
+    const top = r.top + window.scrollY;
+    return r.width >= vh * 0.3 && r.height >= vh * 0.3 && top < vh * 0.5 && top > -vh;
+  };
+  let n = 0;
+  if (!confirm) {
+    if (window.scrollY > 4) return 0;
+    document.querySelectorAll('body *').forEach((el) => {
+      if (el.closest(SKIP)) return;
+      if (!aboveFold(el) || !hiddenNow(el)) return;
+      // A hidden box holding the page's only headline is an intro that has not run yet.
+      if (el.querySelector('h1') && !Array.from(document.querySelectorAll('h1')).some((h) => !el.contains(h))) return;
+      el.setAttribute(ATTR, '0');
+      n++;
+    });
+    return n;
+  }
+  document.querySelectorAll(`[${ATTR}]`).forEach((el) => {
+    if (hiddenNow(el) || getComputedStyle(el).visibility === 'hidden' || parseFloat(getComputedStyle(el).opacity) <= 0.01) {
+      el.setAttribute(ATTR, '1');
+      n++;
+    } else {
+      el.removeAttribute(ATTR);
+    }
+  });
+  return n;
+}
+
 async function markHiddenUiLayers({ carouselSkip, settleMs }: { carouselSkip: string; settleMs: number }): Promise<number> {
   if (settleMs > 0) await new Promise((r) => setTimeout(r, settleMs));
   const UI_HINT = /(?:^|[\s_-])(?:drop-?down|mega-?menu|sub-?menu|fly-?out|pop-?over|pop-?up|modal|drawer|backdrop|overlay|tooltip|off-?canvas|lightbox|dialog|search-results?)(?=[\s_-]|$)/i;
@@ -1539,6 +1581,14 @@ export async function capturePage(
   ]);
   logger.debug(`  [STAGE] fonts ready/skip after ${Date.now() - navDoneAt}ms`);
 
+  // Layers in the first viewport that are still hidden once the page has loaded are
+  // hidden on purpose (inactive slider decks, the next scene of a layered hero, a
+  // "weed" overlay that only fades in on an interaction) — not scroll reveals waiting
+  // for the viewport, which they have been in since load. Note them now; the Save As
+  // reveal keeps the ones still hidden at the end of capture (ciaokombucha.com's hero
+  // froze with its hidden grass + slider layers forced visible).
+  await page.evaluate(markRestHiddenAboveFold, false).catch(() => {});
+
   // Reference picture of the live page (top viewport, before any capture freezes):
   // used after capture to pick the preview mode that actually looks closer.
   let liveScreenshot: Buffer | null = null;
@@ -2521,6 +2571,9 @@ export async function capturePage(
 
   await page.evaluate(markHiddenUiLayers, { carouselSkip: CAROUSEL_SKIP_SELECTOR, settleMs: fastScroll ? 500 : 1500 })
     .catch((err) => logger.debug(`  [UI LAYER MARK WARN] ${(err as Error).message}`));
+  await page.evaluate(markRestHiddenAboveFold, true)
+    .then((n) => { if (n) logger.debug(`  [REST HIDDEN] ${n} first-viewport layer(s) hidden at rest kept hidden`); })
+    .catch(() => {});
   await page.evaluate(settleStateLayers, { carouselSkip: CAROUSEL_SKIP_SELECTOR })
     .then((n) => { if (n) logger.debug(`  [STATE LAYERS] ${n} alternate/transient layer(s) kept hidden`); })
     .catch((err) => logger.debug(`  [STATE LAYER WARN] ${(err as Error).message}`));
@@ -2595,6 +2648,7 @@ export async function capturePage(
       if (el.closest('[data-clonyfy-ui-hidden]')) return true;
       if (el.closest('[data-clonyfy-state-hidden]')) return true;
       if (el.closest('[data-clonyfy-crossfade]')) return true;
+      if (el.closest('[data-clonyfy-rest-hidden="1"]')) return true;
       if (isInteractionReveal(el)) return true;
       return false;
     };
