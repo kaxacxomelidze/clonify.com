@@ -131,7 +131,7 @@ export async function captureCanvasFrames(
   await page.waitForTimeout(700); // also lets IO-gated animations resume after scrolling in
 
   for (let i = 0; i < opts.maxFrames; i++) {
-    if (i > 1 && Date.now() - started > budgetMs) break;
+    if ((i > 1 || (i > 0 && budgetMs < 5_000)) && Date.now() - started > budgetMs) break;
     let buf: Buffer | null = null;
     if (!useScreenshot) {
       const read = await readCanvasPixels(page, id, jpeg).catch(() => ({ dataUrl: '', blank: true }));

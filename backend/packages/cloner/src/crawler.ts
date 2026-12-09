@@ -901,6 +901,8 @@ export async function crawl(
 
   // Pages linked as `/dir/` are keyed without the slash but must be opened with it:
   // relative asset URLs resolve against the directory (see CaptureHooks.navUrl).
+  const rateLimitRetries = new Map<string, number>();
+  let rateLimitUntil = 0;
   const slashUrls = new Map<string, string>();
   const rememberSlashUrl = (raw: string, clean: string) => {
     if (slashUrls.has(clean)) return;
@@ -945,6 +947,9 @@ export async function crawl(
       retryingAfterCrash = false;
       const recordsBefore = records.length;
       if (records.length >= opts.maxPages) return;
+      while (Date.now() < rateLimitUntil) {
+        await new Promise((r) => setTimeout(r, Math.min(1_000, rateLimitUntil - Date.now())));
+      }
 
       // Guard: skip URLs whose path extension is a known non-page type.
       // normalizePageUrl should catch these, but some URLs (sitemap entries,
@@ -1066,6 +1071,17 @@ export async function crawl(
           crashRetried.add(clean);
           retryingAfterCrash = true;
           logger.warn(`  [RETRY] ${clean}: browser crashed mid-capture — retrying`);
+          queue.add(task, { priority });
+          return;
+        }
+        // Rate-limited (wordpress.org answered 429 to 18 of 20 pages): slow the whole
+        // crawl down and try the page again instead of dropping it.
+        if (/^HTTP (?:429|503)\b/.test(errMsg) && (rateLimitRetries.get(clean) || 0) < 3) {
+          const n = (rateLimitRetries.get(clean) || 0) + 1;
+          rateLimitRetries.set(clean, n);
+          rateLimitUntil = Math.max(rateLimitUntil, Date.now() + 4_000 * n * n);
+          retryingAfterCrash = true;
+          logger.warn(`  [RATE LIMIT] ${clean}: ${errMsg} — pausing the crawl, retry ${n}/3`);
           queue.add(task, { priority });
           return;
         }

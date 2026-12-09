@@ -117,12 +117,28 @@ export async function choosePreviewModes(
           logger.info(`  [PREVIEW MODE] ${page.url}: interactive render failed (${(err as Error).message.split('\n')[0]}) → offline`);
           return;
         }
+        // Test harness: keep the three pictures the decision is made from.
+        const debugDir = process.env.CLONYFY_PREVIEW_DEBUG_DIR;
+        if (debugDir) {
+          try {
+            const { mkdirSync, writeFileSync } = await import('fs');
+            mkdirSync(debugDir, { recursive: true });
+            const base = page.filename.replace(/[^\w.-]+/g, '_');
+            writeFileSync(`${debugDir}/${base}-live.png`, page.liveScreenshot!);
+            writeFileSync(`${debugDir}/${base}-interactive.png`, live.png);
+            writeFileSync(`${debugDir}/${base}-offline.png`, offline.png);
+          } catch { /* best-effort */ }
+        }
         const liveScore = live.errorScreen ? 0 : await similarity(scorer, page.liveScreenshot!, live.png);
         const offlineScore = await similarity(scorer, page.liveScreenshot!, offline.png);
         const contentRatio = offline.content ? live.content / offline.content : 1;
         const broken = live.errorScreen || live.skeletons >= 6
           || (contentRatio < MIN_CONTENT_RATIO && offlineScore > liveScore + OFFLINE_MARGIN);
-        const useOffline = broken;
+        // The site's JS ran in the same browser as the reference shot and still came out
+        // far from it (lusion.co/about 36% vs the snapshot's 82%): the snapshot is what
+        // the visitor should see.
+        const muchWorse = offlineScore >= 70 && offlineScore >= liveScore + 30;
+        const useOffline = broken || muchWorse;
         logger.info(`  [PREVIEW MODE] ${page.url}: interactive ${liveScore}% vs offline ${offlineScore}% `
           + `match with the live page, content ${Math.round(contentRatio * 100)}% of the snapshot`
           + `${live.errorScreen ? ' (error screen)' : ''}${live.skeletons >= 6 ? ` (${live.skeletons} loading skeletons)` : ''}`

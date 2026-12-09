@@ -536,6 +536,21 @@ export function stripRevealClasses(html: string): string {
  * Runs in the page (self-contained). Called before the visibility pass and again right
  * before serialization when the nav recorder reloaded the page and the marks were lost.
  */
+/**
+ * Stop waiting on an in-page pass after `ms`. Its loop keeps a wall-clock budget, but a
+ * page whose timers are starved (relume.ai/publish: heavy app JS) left one pass hanging
+ * for 110s, so the whole page hit the 150s capture timeout and was dropped.
+ */
+async function capInPage<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: NodeJS.Timeout | undefined;
+  const cap = new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), ms); });
+  try {
+    return await Promise.race([work, cap]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 /** Marks (confirm=false) or confirms (confirm=true) first-viewport layers hidden at rest. */
 function markRestHiddenAboveFold(confirm: boolean): number {
   const ATTR = 'data-clonyfy-rest-hidden';
@@ -1600,7 +1615,7 @@ export async function capturePage(
   // Scroll to trigger lazy-loaded images and content.
   // Re-check scrollHeight each step - some sites (infinite scroll, lazy sections) grow the page as you scroll.
   // Shopify brochure sections mount per-section IO — use deeper scroll even on hosted.
-  await page.evaluate(async (fast: boolean) => {
+  await capInPage(page.evaluate(async (fast: boolean) => {
     const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
     const step = Math.max(Math.floor(window.innerHeight * 0.7), 320);
     const started = Date.now();
@@ -1627,16 +1642,18 @@ export async function capturePage(
     window.scrollTo(0, 0);
   }, fastScroll).catch((err) => {
     logger.debug(`  [SCROLL WARN] ${(err as Error).message}`);
-  });
+  }), 35000);
   logger.debug(`  [STAGE] lazy scroll done ${Date.now() - navDoneAt}ms after load`);
 
   // Section-aware pass: mount lazy sections that continuous scroll can miss.
-  await page.evaluate(async (fast: boolean) => {
+  await capInPage(page.evaluate(async (fast: boolean) => {
     const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
     const blocks = Array.from(document.querySelectorAll(
       'main section, main > div, [data-section], [data-testid*="section"], article',
     )).slice(0, fast ? 24 : 48);
+    const started = Date.now();
     for (const el of blocks) {
+      if (Date.now() - started > (fast ? 4_000 : 8_000)) break;
       try {
         (el as HTMLElement).scrollIntoView({ block: 'center', inline: 'nearest' });
       } catch { /* ignore */ }
@@ -1646,15 +1663,17 @@ export async function capturePage(
     await delay(fast ? 40 : 80);
   }, fastScroll).catch((err) => {
     logger.debug(`  [SECTION SCROLL WARN] ${(err as Error).message}`);
-  });
+  }), 15000);
 
   // Force below-fold lazy nodes into view so custom loaders populate src/srcset.
-  await page.evaluate(async (budget: { maxNodes: number; pauseMs: number }) => {
+  await capInPage(page.evaluate(async (budget: { maxNodes: number; pauseMs: number }) => {
     const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
     const nodes = Array.from(document.querySelectorAll(
       'img[loading="lazy"],img[data-src],img[data-srcset],source[data-srcset],source[srcset],picture,video[poster],video[data-src],[data-bg],[data-background],[data-bg-image],[data-lazy-background],[style*="background"]',
     )).slice(0, budget.maxNodes);
+    const started = Date.now();
     for (const el of nodes) {
+      if (Date.now() - started > 10_000) break;
       try {
         (el as HTMLElement).scrollIntoView({ block: 'center', inline: 'nearest' });
       } catch { /* ignore */ }
@@ -1666,7 +1685,7 @@ export async function capturePage(
     pauseMs: deepMedia ? (IS_FAST ? 40 : 50) : (IS_FAST ? 25 : 35),
   }).catch((err) => {
     logger.debug(`  [SCROLLINTOVIEW WARN] ${(err as Error).message}`);
-  });
+  }), 20000);
 
   // Wait for lazy images to finish loading
   try {
@@ -2242,13 +2261,19 @@ export async function capturePage(
         return ids;
       }, IS_FAST ? 4 : 10);
 
-      for (const canvasId of canvasIds) {
+      // One shared budget: relume.ai/publish has 10 canvases at ~20s each, which ran the
+      // page past its capture timeout and dropped it. Every canvas still gets a frame.
+      const canvasTotalMs = IS_FAST ? 20_000 : 45_000;
+      const canvasStarted = Date.now();
+      for (const [ci, canvasId] of canvasIds.entries()) {
         try {
+          const left = canvasTotalMs - (Date.now() - canvasStarted);
+          const share = Math.max(1_500, Math.floor(left / Math.max(1, canvasIds.length - ci)));
           const { frames, frameMs, ext } = await captureCanvasFrames(page, canvasId, {
-            maxFrames: IS_FAST ? 10 : 24,
+            maxFrames: left > 3_000 ? (IS_FAST ? 10 : 24) : 1,
             intervalMs: 90,
             maxBytes: Math.min(maxAssetBytes * 4, 6_000_000),
-            budgetMs: stepBudget(IS_FAST ? 10_000 : 20_000, 60_000),
+            budgetMs: Math.min(stepBudget(IS_FAST ? 10_000 : 20_000, 60_000), share),
           });
           if (!frames.length) continue;
           const webPaths: string[] = [];
@@ -2479,7 +2504,7 @@ export async function capturePage(
         const loc = needFrame.nth(i);
         try {
           await loc.scrollIntoViewIfNeeded({ timeout: 1500 }).catch(() => {});
-          await loc.evaluate(async (v) => {
+          const frame = (await capInPage(loc.evaluate(async (v) => {
             const video = v as HTMLVideoElement;
             video.muted = true;
             video.playsInline = true;
@@ -2499,14 +2524,44 @@ export async function capturePage(
                 setTimeout(done, 800);
               });
             } catch { /* ignore */ }
-            try { await video.play(); } catch { /* ignore autoplay block */ }
+            // play() stays pending forever on a stalled stream (hubspot.com's hero videos
+            // held the page 4 minutes, past the capture timeout).
+            try { await Promise.race([video.play(), new Promise((r) => setTimeout(r, 1500))]); } catch { /* ignore autoplay block */ }
             await new Promise((r) => setTimeout(r, 180));
             try { video.pause(); } catch { /* ignore */ }
-          });
-          const buf = await loc.screenshot({ type: 'png', timeout: 4000 });
+            // The frame itself, when the video is same-origin / CORS-readable.
+            let dataUrl = '';
+            try {
+              if (video.videoWidth > 0 && video.videoHeight > 0) {
+                const scale = Math.min(1, 1920 / video.videoWidth);
+                const c = document.createElement('canvas');
+                c.width = Math.round(video.videoWidth * scale);
+                c.height = Math.round(video.videoHeight * scale);
+                c.getContext('2d')?.drawImage(video, 0, 0, c.width, c.height);
+                dataUrl = c.toDataURL('image/jpeg', 0.86);
+              }
+            } catch { dataUrl = ''; /* tainted canvas */ }
+            // A screenshot of the element's box only shows the video when that box sits
+            // inside the viewport: apple.com's carousel videos are wider than the screen,
+            // and the shot came back as the page header plus a white strip, frozen into
+            // the hero tiles.
+            const r = video.getBoundingClientRect();
+            const inView = r.width >= 8 && r.height >= 8 && r.left >= -2 && r.top >= -2
+              && r.right <= window.innerWidth + 2 && r.bottom <= window.innerHeight + 2;
+            return { dataUrl, inView };
+          }).catch(() => ({ dataUrl: '', inView: false })), 8_000)) || { dataUrl: '', inView: false };
+          let buf: Buffer | null = null;
+          if (frame.dataUrl.startsWith('data:image/') && frame.dataUrl.length > 2000) {
+            buf = Buffer.from(frame.dataUrl.slice(frame.dataUrl.indexOf(',') + 1), 'base64');
+          } else if (frame.inView) {
+            buf = await loc.screenshot({ type: 'png', timeout: 4000 });
+          } else {
+            logger.debug(`  [VIDEO FRAME] video ${i}: not readable and outside the viewport — left as video`);
+            continue;
+          }
           if (!buf || buf.length < 800) continue;
           if (buf.length > maxAssetBytes) continue;
-          const filename = `video_frame_${hashUrl(`${pageUrl}#video-${i}`)}.png`;
+          const filename = `video_frame_${hashUrl(`${pageUrl}#video-${i}`)}.${buf[0] === 0xff && buf[1] === 0xd8 ? 'jpg' : 'png'}`;
           const localPath = join(assetsDir, filename);
           const webPath = `/_assets/${filename}`;
           if (!existsSync(localPath)) {
