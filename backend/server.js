@@ -6322,6 +6322,7 @@ async function handleRequest(req, res) {
       return json(res, { ok: true });
     }
     if (!isActiveJob(job) || !job.proc) return json(res, { error: 'This clone is not running.' }, 409);
+    job.stoppedByUser = true;
     job.logs.push('[WARN] Clone stopped by user — saving pages captured so far.');
     persistJob(job, { force: true });
     try { job.proc.kill('SIGTERM'); } catch {}
@@ -6801,7 +6802,8 @@ async function handleRequest(req, res) {
           job.logs.push(`[INFO] ${job.hostname} is protected by ${job.helper.vendor}. Clone it with the Clonyfy Helper: it captures the page in your own browser.`);
           persistJob(job, { force: true });
         }
-        if (!cloneSucceeded && !needsHelper) {
+        // A clone the user stopped isn't a failure to look into.
+        if (!cloneSucceeded && !needsHelper && !job.stoppedByUser) {
           try {
             const errorLines = job.logs.filter(l => l.startsWith('[ERROR]') || l.toLowerCase().includes('error'));
             await insertError({
