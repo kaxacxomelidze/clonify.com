@@ -589,6 +589,7 @@ export async function recordNavInteractions(page: Page, pageUrl: string, budgetM
     const cacheKey = `${origin}|${createHash('sha1').update(setup.signature).digest('hex')}`;
     const cached = cacheGet(cacheKey);
     let raw: RawItem[] = cached?.items ? [...cached.items] : [];
+    const touchedOps: any[] = [];
     let hrefEntries: Array<[number, string]> = cached?.hrefs ? [...cached.hrefs] : [];
     let hrefLabels: Array<[number, string]> = cached?.hrefLabels ? [...cached.hrefLabels] : [];
 
@@ -693,6 +694,7 @@ export async function recordNavInteractions(page: Page, pageUrl: string, budgetM
 
       const healCapturePage = async () => {
         logger.debug(`  [INTERACTIONS] page changed (${page.url()}) — reloading ${startUrl}`);
+        touchedOps.length = 0; // element indexes die with the old document
         await teardownRecorder(page, []).catch(() => {});
         await rewindSession();
         await page.goto(startUrl, { waitUntil: 'domcontentloaded', timeout: 20_000 });
@@ -819,6 +821,14 @@ export async function recordNavInteractions(page: Page, pageUrl: string, budgetM
             if (st) st.pendingNav = null;
             st?.start();
           });
+          // Rest values of the trigger's own subtree, read before the pointer arrives: a slow
+          // hover tween (burger lines turning) lands after the hover window and would
+          // otherwise be taken as the "before" state of the click, and reverted *to*.
+          await loc.evaluate((el) => {
+            const m = new Map<Element, [string | null, string | null]>();
+            for (const n of [el, ...Array.from(el.querySelectorAll('*')).slice(0, 300)]) m.set(n, [n.getAttribute('style'), n.getAttribute('class')]);
+            (window as any).__clonyfyIxPreHover = m;
+          }).catch(() => {});
           const hovered = await loc.hover({ timeout: 900 }).then(() => true).catch(() => false);
           if (hovered) await page.waitForTimeout(HOVER_WAIT_MS);
           let ops: any[] = await page.evaluate(() => (window as any).__clonyfyIx.stop()).catch(() => []);
@@ -843,7 +853,19 @@ export async function recordNavInteractions(page: Page, pageUrl: string, budgetM
             });
             const clicked = await loc.click({ timeout: 900, force: true, noWaitAfter: true }).then(() => true).catch(() => false);
             if (clicked) await page.waitForTimeout(CLICK_WAIT_MS + 200);
-            ops = await page.evaluate(() => (window as any).__clonyfyIx.stop()).catch(() => []);
+            ops = await page.evaluate(() => {
+              const w = window as any;
+              const out: any[] = w.__clonyfyIx.stop() || [];
+              const pre: Map<Element, [string | null, string | null]> | undefined = w.__clonyfyIxPreHover;
+              if (pre) {
+                for (const op of out) {
+                  if (op.k !== 'attr' || (op.n !== 'style' && op.n !== 'class')) continue;
+                  const v = pre.get(w.__clonyfyIx.els?.[op.el]);
+                  if (v) op.off = op.n === 'style' ? v[0] : v[1];
+                }
+              }
+              return out.filter((op) => op.k !== 'attr' || op.on !== op.off);
+            }).catch(() => []);
             pendingNav = await page.evaluate(() => {
               const st = (window as any).__clonyfyIx;
               return st?.takePendingNav ? st.takePendingNav() : null;
@@ -880,6 +902,18 @@ export async function recordNavInteractions(page: Page, pageUrl: string, budgetM
             continue;
           }
 
+          // A toggle the click opened (menu/burger/disclosure): let the site close it itself
+          // with a second click. Only reverting our DOM diff leaves the framework's state
+          // "open", and its tweens (Webflow IX2 burger → ✕) keep running into the snapshot.
+          if (ev === 'click' && ops.length) {
+            const opened = await loc.evaluate((el) => (
+              el.getAttribute('aria-expanded') === 'true' || /\b(w--open|is-open|open|active)\b/.test(el.getAttribute('class') || '')
+            ) && el.getAttribute('aria-expanded') !== 'false').catch(() => false);
+            if (opened) {
+              await loc.click({ timeout: 900, force: true, noWaitAfter: true }).catch(() => {});
+              await page.waitForTimeout(CLICK_WAIT_MS + 500);
+            }
+          }
           await page.mouse.move(restX, restY).catch(() => {});
           await page.keyboard.press('Escape').catch(() => {});
           await page.waitForTimeout(SETTLE_MS);
@@ -892,6 +926,9 @@ export async function recordNavInteractions(page: Page, pageUrl: string, budgetM
             return st.finalize(ops, i);
           }, { ops, i }).catch(() => []) : [];
           if (finalized.length) raw.push({ i, ev, ops: finalized });
+          // The site's own close tween (Webflow IX2, GSAP) can keep writing inline styles
+          // after our revert; all touched attributes get their rest values once more at the end.
+          if (ops.length) touchedOps.push(...ops.filter((o) => o.k === 'attr'));
         }
       } finally {
         await page.unroute('**/*', blockNavRoute).catch(() => {});
@@ -903,6 +940,7 @@ export async function recordNavInteractions(page: Page, pageUrl: string, budgetM
       // the page was actually replaced or torn down.
       if (hrefEntries.length && !(await pageIntact())) {
         logger.debug(`  [INTERACTIONS] page changed (${page.url()}) — reloading ${startUrl} before baking links`);
+        touchedOps.length = 0; // element indexes die with the old document
         await teardownRecorder(page, []).catch(() => {});
         await rewindSession();
         try {
@@ -934,6 +972,27 @@ export async function recordNavInteractions(page: Page, pageUrl: string, budgetM
         }
       }, { entries: hrefEntries, labels: hrefLabels }).catch(() => {});
       logger.debug(`  [INTERACTIONS] ${pageUrl}: ${hrefEntries.length} navigation CTA(s) tagged with data-href`);
+    }
+
+    // Last word on every attribute an interaction touched: a slow tween started by an
+    // earlier trigger may have rewritten it after its own revert.
+    if (touchedOps.length) {
+      // Only attributes not yet back at rest; seen once more after a beat, since a
+      // tween still running rewrites them right after the first put-back.
+      const driftRevert = () => page.evaluate((o: any[]) => {
+        const st = (window as any).__clonyfyIx;
+        if (!st) return 0;
+        const drifted = o.filter((op) => {
+          const el = st.els?.[op.el];
+          return el?.isConnected && el.getAttribute(op.n) !== op.off;
+        });
+        if (drifted.length) st.revert(drifted);
+        return drifted.length;
+      }, touchedOps).catch(() => 0);
+      if (await driftRevert()) {
+        await page.waitForTimeout(500);
+        await driftRevert();
+      }
     }
 
     let items: FinalItem[] = [];

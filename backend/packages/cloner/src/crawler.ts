@@ -1016,9 +1016,28 @@ export async function crawl(
           : (opts.fullSite ? FULL_SITE_PAGE_CAPTURE_TIMEOUT : PAGE_CAPTURE_TIMEOUT);
         let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
         let timedOut = false;
+        const followLinks = (links: string[], navLinks: string[]) => {
+          if (startNorm && clean === startNorm && !siteLocale && !opts.fullSite) {
+            const own = dominantLocalePrefix(navLinks.length >= 3 ? navLinks : links, origin);
+            if (own) {
+              siteLocale = own;
+              localeStartUrl = new URL(`/${own}`, origin).href;
+              logger.info(`  Site links live under /${own}/ — crawling that locale as the site's own pages`);
+            }
+          }
+          if (currentDepth < opts.depth) {
+            const navSet = new Set(navLinks);
+            for (const link of navLinks) enqueue(link, currentDepth + 1, true);
+            for (const link of new Set(links)) {
+              if (!navSet.has(link)) enqueue(link, currentDepth + 1, false);
+            }
+          }
+        };
         // The capture sizes its optional steps (animations, menus) to the time it has left.
         const capturePromise = capturePage(context, clean, assetsDir, {
           ...hooks,
+          // Its links start their own captures as soon as this page has loaded.
+          ...(currentDepth < opts.depth ? { onEarlyLinks: followLinks } : {}),
           ...(slashUrls.has(clean) ? { navUrl: slashUrls.get(clean) } : {}),
           deadline: Date.now() + captureTimeout,
           ...(hooks.aliasHosts ? { siteLinkResolver: (link: string) => hooks.aliasHosts!.toSiteUrl(link) } : {}),
@@ -1046,23 +1065,7 @@ export async function crawl(
         const { record, links, navLinks = [] } = result;
         records.push(record);
         await Promise.resolve(onPage(record));
-
-        if (startNorm && clean === startNorm && !siteLocale && !opts.fullSite) {
-          const own = dominantLocalePrefix(navLinks.length >= 3 ? navLinks : links, origin);
-          if (own) {
-            siteLocale = own;
-            localeStartUrl = new URL(`/${own}`, origin).href;
-            logger.info(`  Site links live under /${own}/ — crawling that locale as the site's own pages`);
-          }
-        }
-
-        if (currentDepth < opts.depth) {
-          const navSet = new Set(navLinks);
-          for (const link of navLinks) enqueue(link, currentDepth + 1, true);
-          for (const link of new Set(links)) {
-            if (!navSet.has(link)) enqueue(link, currentDepth + 1, false);
-          }
-        }
+        followLinks(links, navLinks);
       } catch (err) {
         const errMsg = (err as Error).message || String(err);
         // A Chromium crash takes every in-flight page with it; give those pages one

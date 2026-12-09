@@ -43,6 +43,8 @@ async function recordInPage(opts: {
   window.scrollTo(0, 0);
   await wait(350);
   await raf();
+  const t0 = Date.now();
+  const times: Record<string, number> = {};
 
   type Track = { el: Element; name: string; initial: string | null; samples: Array<[number, string | null]>; last: string | null; lastStep: number; changes: number };
   const tracks = new Map<string, Track>();
@@ -96,21 +98,34 @@ async function recordInPage(opts: {
     }
   };
 
-  const total = Math.min(opts.maxSteps, Math.ceil((docH - vh) / opts.step) + 1);
-  const stride = (docH - vh) / Math.max(1, total - 1);
+  const maxY = docH - vh;
+  const total = Math.min(opts.maxSteps, Math.ceil(maxY / opts.step) + 1);
+  const stride = maxY / Math.max(1, total - 1);
+  // Stretches where nothing moves (plain content between animated sections) are crossed
+  // in bigger steps; the first change drops back to the fine step. Keyframes are keyed
+  // to the real scroll position of each step, so uneven steps replay correctly.
+  let quiet = 0;
+  let y = 0;
   for (let i = 0; i < total; i++) {
     // Leave ~40% of the budget for settling, regions and the wrap-up.
     if (i > 0 && timeLeft() < opts.budgetMs * 0.4) break;
     stepIndex = i;
-    const y = Math.round(i * stride);
-    window.scrollTo(0, y);
+    window.scrollTo(0, Math.round(y));
     ys.push(window.scrollY);
     await raf();
     await raf();
     if (opts.settleMs) await wait(opts.settleMs);
+    const before = tracks.size;
     sample();
+    let moved = tracks.size !== before;
+    if (!moved) for (const t of tracks.values()) if (t.lastStep === i && i > 0) { moved = true; break; }
+    quiet = moved ? 0 : quiet + 1;
+    if (y >= maxY) break;
+    y = Math.min(maxY, y + stride * (quiet >= 6 ? 4 : quiet >= 3 ? 2 : 1));
   }
 
+  times.pass1 = Date.now() - t0;
+  times.steps = ys.length;
   // Eased/spring values keep moving briefly after scrolling stops — let them settle
   // and record where they land, then treat anything STILL changing as time-driven
   // (marquee, ticker, autoplay loops) rather than scroll-linked, and drop it.
@@ -228,6 +243,7 @@ async function recordInPage(opts: {
     }
   };
 
+  times.settle = Date.now() - t0 - times.pass1;
   if (regions.length) {
     window.scrollTo(0, 0);
     await wait(600);
@@ -241,6 +257,15 @@ async function recordInPage(opts: {
       if (timeLeft() < 2500) break;
       pass2Step = i;
       window.scrollTo(0, ys[i]);
+      // Only positions where a region is on (or about to come on) screen matter; the
+      // rest of a long page was replayed frame by frame for nothing (~15s a page).
+      // Layout is read right after scrolling, so sticky/pinned regions count as visible.
+      const near = regions.some((r) => {
+        if (!r.el.isConnected) return false;
+        const b = r.el.getBoundingClientRect();
+        return b.bottom > -vh * 0.75 && b.top < vh * 1.75;
+      });
+      if (!near && i > 0 && i < ys.length - 1) continue;
       await raf();
       await raf();
       if (opts.settleMs) await wait(opts.settleMs);
@@ -256,6 +281,7 @@ async function recordInPage(opts: {
     onRegionRecords(regionMo.takeRecords());
     samplePaths(ys.length - 1);
     regionMo.disconnect();
+    times.pass2 = Date.now() - t0 - times.pass1 - times.settle;
   }
 
   // Resolve each tracked element's progress anchor.
@@ -376,6 +402,7 @@ async function recordInPage(opts: {
   window.scrollTo(0, 0);
   await wait(400);
   if (!out.length && !regionOut.length) return null;
+  (window as any).__clonyfyStTimes = times;
   return regionOut.length ? { v: 1, anchors, tracks: out, regions: regionOut, html } : { v: 1, anchors, tracks: out };
 }
 

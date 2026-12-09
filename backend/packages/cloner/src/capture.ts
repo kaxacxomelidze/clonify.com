@@ -46,7 +46,14 @@ async function revealNavDropdownLinks(page: Page): Promise<void> {
     const triggers = page.locator(
       'nav button, header button, [role="navigation"] button, [aria-haspopup="true"], [aria-expanded="false"], [data-menu], [class*="dropdown"] button, [class*="nav-item"] button, [class*="Nav"] button, header a[href="#"], nav a[href="#"]',
     );
+    const navT0 = Date.now();
     const count = Math.min(await triggers.count(), maxTriggers);
+    // Pin each trigger before clicking anything: the selector matches on
+    // aria-expanded="false", so once a click opens one, `nth(i)` points at another
+    // element or at nothing — and every locator call then waited 30s for it.
+    await triggers.evaluateAll((els, max) => {
+      els.slice(0, max).forEach((el, n) => el.setAttribute('data-clonyfy-navrev', String(n)));
+    }, count).catch(() => {});
     // `[aria-expanded="false"]` also matches a search form's submit button (nuts.com's
     // "Search" → /search): never click what navigates, and abort any navigation anyway.
     // A dialog left open covers the page and freezes its menus: they then record anchored
@@ -64,8 +71,9 @@ async function revealNavDropdownLinks(page: Page): Promise<void> {
     await markCoveringLayers(page, 'base');
     await withNavigationBlocked(page, async () => {
     for (let i = 0; i < count; i++) {
+      const trigT0 = Date.now();
       try {
-        const el = triggers.nth(i);
+        const el = page.locator(`[data-clonyfy-navrev="${i}"]`).first();
         if (!(await el.isVisible({ timeout: 200 }).catch(() => false))) continue;
         // Nav menus only: the site's header / navigation. Controls in the page body
         // (cards, story tabs, pickers) open dialogs and panels, not menus.
@@ -85,25 +93,46 @@ async function revealNavDropdownLinks(page: Page): Promise<void> {
         await el.hover({ timeout: hoverTimeout });
         await page.waitForTimeout(pauseMs);
         // Some menus need a click (not only hover) to mount links.
-        const expanded = await el.getAttribute('aria-expanded').catch(() => null);
+        const expanded = await el.getAttribute('aria-expanded', { timeout: 1000 }).catch(() => null);
         if (expanded === 'false' && await el.evaluate(isSafeClickTarget).catch(() => false)) {
+          // The toggle's own look at rest (burger lines): restored at the end, since a
+          // close click during the site's open tween can leave it stuck half-way (✕).
+          await el.evaluate((node) => {
+            (window as any).__clonyfyToggleRest = [node, ...Array.from(node.querySelectorAll('*')).slice(0, 200)]
+              .map((n) => [n, n.getAttribute('style'), n.getAttribute('class')]);
+          }).catch(() => {});
           await el.click({ timeout: hoverTimeout, force: true }).catch(() => {});
-          await page.waitForTimeout(pauseMs);
+          // Let the open animation finish before closing (interrupting it can wedge it).
+          await page.waitForTimeout(Math.max(pauseMs, IS_FAST_CLONE ? 450 : 650));
           // The links are mounted now; close the menu again so the snapshot shows the
           // page at rest (an open menu brings its full-screen backdrop with it).
-          if (await el.getAttribute('aria-expanded').catch(() => null) === 'true') {
+          if (await el.getAttribute('aria-expanded', { timeout: 1000 }).catch(() => null) === 'true') {
             await el.click({ timeout: hoverTimeout, force: true }).catch(() => {});
-            await page.waitForTimeout(pauseMs);
+            await page.waitForTimeout(Math.max(pauseMs, IS_FAST_CLONE ? 450 : 650));
           }
           await closeOpenDialogs();
           // Overlays that never flip aria-expanded (Webflow's nav) stay open otherwise.
           await closeNewCoveringLayers(page, el);
+          await page.waitForTimeout(250);
+          await el.evaluate((node) => {
+            const rest = (window as any).__clonyfyToggleRest as Array<[Element, string | null, string | null]> | undefined;
+            delete (window as any).__clonyfyToggleRest;
+            if (!rest || node.getAttribute('aria-expanded') === 'true') return;
+            for (const [n, st, cl] of rest) {
+              if (!n.isConnected) continue;
+              if (n.getAttribute('style') !== st) { if (st === null) n.removeAttribute('style'); else n.setAttribute('style', st); }
+              if (n.getAttribute('class') !== cl) { if (cl === null) n.removeAttribute('class'); else n.setAttribute('class', cl); }
+            }
+          }).catch(() => {});
         }
       } catch {
         // Ignore individual hover failures.
       }
+      if (Date.now() - trigT0 > 4000) logger.debug(`  [NAV REVEAL] trigger ${i} took ${Date.now() - trigT0}ms`);
     }
     });
+    await page.evaluate(() => document.querySelectorAll('[data-clonyfy-navrev]').forEach((e) => e.removeAttribute('data-clonyfy-navrev'))).catch(() => {});
+    logger.debug(`  [NAV REVEAL] ${count} trigger(s) in ${Date.now() - navT0}ms`);
     await clearCoveringMarks(page);
     // Leave no hover menu open: park the pointer on the page edge and close popups.
     const vp = page.viewportSize();
@@ -1049,6 +1078,8 @@ export interface CaptureHooks {
    * is an alias (shop.nuts.com/x → 301 nuts.com/x); null for any other host.
    */
   siteLinkResolver?: (link: string) => Promise<string | null>;
+  /** Called once the page has loaded with the links found so far, before the long capture. */
+  onEarlyLinks?: (links: string[], navLinks: string[]) => void;
 }
 
 const CONTAINER_TAGS = 'div|ul|ol|span|nav|section|select|tbody|dl|aside';
@@ -1659,8 +1690,132 @@ export async function capturePage(
     if (!isNonFatal) throw err;
     logger.debug(`  [NAV WARN] ${msg}`);
   }
+  // Links on this page (also handed to the crawler early: see hooks.onEarlyLinks).
+  const collectPageLinks = async (): Promise<{ links: string[]; navLinks: string[] }> => {
+    const origin = new URL(pageUrl).origin;
+    const linkData = await page.evaluate((origin: string) => {
+      const found = new Set<string>();
+      const navFound = new Set<string>();
+      // Links on other hosts: some are the same site under an alias host (see siteAliases).
+      const foreign = new Set<string>();
+      const foreignNav = new Set<string>();
+      const push = (value: string | null | undefined, nav = false) => {
+        if (!value) return;
+        try {
+          const href = new URL(value, window.location.href).href;
+          if (href.startsWith(origin)) {
+            found.add(href);
+            if (nav) navFound.add(href);
+          } else if (/^https?:/i.test(href) && foreign.size < 400) {
+            foreign.add(href);
+            if (nav) foreignNav.add(href);
+          }
+        } catch {
+          // Ignore invalid route-like values.
+        }
+      };
+
+      // Primary chrome only — do NOT include footer (country/locale pickers flood the crawl).
+      const primaryNavSelectors = [
+        'header nav a[href]',
+        'header [role="navigation"] a[href]',
+        'nav[aria-label] a[href]',
+        '[role="navigation"] a[href]',
+        'header a[href]',
+        '[data-js-target="nav"] a[href]',
+        '[class*="GlobalNav"] a[href]',
+        '[class*="global-nav"] a[href]',
+        '[class*="PrimaryNav"] a[href]',
+        '[class*="primary-nav"] a[href]',
+        '[class*="SiteHeader"] a[href]',
+        '[class*="site-header"] a[href]',
+        '[class*="MegaMenu"] a[href]',
+        '[class*="mega-menu"] a[href]',
+        '[class*="Dropdown"] a[href]',
+        '[class*="dropdown-menu"] a[href]',
+      ].join(',');
+      document.querySelectorAll(primaryNavSelectors).forEach((a) => {
+        const el = a as HTMLAnchorElement;
+        // Skip language/region switchers inside the header.
+        if (el.closest('[aria-label*="anguage" i], [aria-label*="ocale" i], [aria-label*="ountr" i], [aria-label*="egion" i], [data-testid*="locale" i], [data-testid*="language" i], [class*="Locale" i], [class*="locale-picker" i], [class*="Language" i], [class*="Country" i], [class*="region-picker" i]')) {
+          push(el.href, false);
+          return;
+        }
+        push(el.href, true);
+      });
+
+      document.querySelectorAll('a[href]').forEach((a) => push((a as HTMLAnchorElement).href));
+      document.querySelectorAll('[href],[to],[routerlink],[data-href],[data-url],[data-link],[data-route],[data-page]').forEach((el) => {
+        for (const attr of ['href', 'to', 'routerlink', 'data-href', 'data-url', 'data-link', 'data-route', 'data-page']) {
+          const val = el.getAttribute(attr);
+          if (val?.startsWith('/') || val?.startsWith(origin)) push(val);
+        }
+      });
+
+      // hreflang alternates are other-locale copies of this page — keep as low-priority links only.
+      document.querySelectorAll('link[rel][href]').forEach((el) => {
+        const rel = (el.getAttribute('rel') ?? '').toLowerCase();
+        if (rel.includes('alternate') && el.hasAttribute('hreflang')) {
+          push(el.getAttribute('href'), false);
+          return;
+        }
+        if (/(canonical|next|prev)/.test(rel)) push(el.getAttribute('href'));
+      });
+
+      document.querySelectorAll('meta[property="og:url"],meta[name="twitter:url"]').forEach((el) => {
+        push(el.getAttribute('content'));
+      });
+
+      const spaNavs = (window as Window & { __clonyfyNavs?: string[] }).__clonyfyNavs ?? [];
+      spaNavs.forEach((href) => push(href));
+
+      return { links: [...found], navLinks: [...navFound], foreign: [...foreign], foreignNav: [...foreignNav] };
+    }, origin).catch((err) => {
+      logger.debug(`  [LINKS WARN] ${(err as Error).message}`);
+      return { links: [] as string[], navLinks: [] as string[], foreign: [] as string[], foreignNav: [] as string[] };
+    });
+    // Relative links resolve against the address actually opened (`/choicy/`), and a
+    // directory link keeps its slash so the crawler opens it the same way (navUrl).
+    const keepSlash = (link: string) => {
+      const clean = normalizePageUrl(link, navUrl);
+      if (!clean) return null;
+      let abs = link;
+      try { abs = new URL(link, navUrl).href; } catch { /* keep raw */ }
+      return trailingSlashVariant(abs, clean) || clean;
+    };
+    const links = linkData.links
+      .map(keepSlash)
+      .filter((link): link is string => !!link && new URL(link).origin === origin);
+    const navLinks = linkData.navLinks
+      .map(keepSlash)
+      .filter((link): link is string => !!link && new URL(link).origin === origin);
+    // The same site under an alias host (nuts.com links its menus to shop.nuts.com, which
+    // redirects to nuts.com): crawl those pages as the site's own.
+    if (hooks.siteLinkResolver && linkData.foreign.length) {
+      const foreignNav = new Set(linkData.foreignNav);
+      for (const link of linkData.foreign) {
+        const resolved = await hooks.siteLinkResolver(link).catch(() => null);
+        const clean = resolved ? normalizePageUrl(resolved, pageUrl) : null;
+        if (!clean || new URL(clean).origin !== origin) continue;
+        links.push(clean);
+        if (foreignNav.has(link)) navLinks.push(clean);
+      }
+    }
+    return { links, navLinks };
+  };
+
   // goto() timed out (or gave no body): use the HTML captured from the main document.
   if (!serverHtml && mainDocumentHtml) serverHtml = mainDocumentHtml;
+
+  // Other pages needn't wait for this one: hand its links to the crawler as soon as
+  // the page has loaded (other pages started ~2 minutes late, after the whole capture).
+  if (hooks.onEarlyLinks) {
+    const early = await collectPageLinks().catch(() => null);
+    if (early && (early.links.length || early.navLinks.length)) {
+      try { hooks.onEarlyLinks(early.links, early.navLinks); } catch { /* crawler side */ }
+    }
+  }
+
 
   // Wait for web fonts so the HTML snapshot reflects the real rendered state
   // document.fonts.ready never settles while a font request hangs (slow CDNs): cap it,
@@ -1720,7 +1875,10 @@ export async function capturePage(
     logger.debug(`  [SCROLL WARN] ${(err as Error).message}`);
   }), 35000);
   logger.debug(`  [STAGE] lazy scroll done ${Date.now() - navDoneAt}ms after load`);
+  let lapAt = Date.now();
+  const lap = (label: string) => { logger.debug(`  [LAP] ${label} ${Date.now() - lapAt}ms`); lapAt = Date.now(); };
 
+  lap('lazy-scroll-to-sections');
   // Section-aware pass: mount lazy sections that continuous scroll can miss.
   await capInPage(page.evaluate(async (fast: boolean) => {
     const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -1728,11 +1886,19 @@ export async function capturePage(
       'main section, main > div, [data-section], [data-testid*="section"], article',
     )).slice(0, fast ? 24 : 48);
     const started = Date.now();
+    // Blocks whose middle is already near the last stop were on screen with it: skip
+    // them instead of paying a scroll + pause each (nested `main > div` lists are long).
+    let lastMid = -1e9;
+    const vh = window.innerHeight;
     for (const el of blocks) {
       if (Date.now() - started > (fast ? 4_000 : 8_000)) break;
+      const r = (el as HTMLElement).getBoundingClientRect();
+      const mid = r.top + window.scrollY + r.height / 2;
+      if (r.height < vh && Math.abs(mid - lastMid) < vh * 0.35) continue;
       try {
         (el as HTMLElement).scrollIntoView({ block: 'center', inline: 'nearest' });
       } catch { /* ignore */ }
+      lastMid = mid;
       await delay(fast ? 50 : 90);
     }
     window.scrollTo(0, 0);
@@ -1748,11 +1914,21 @@ export async function capturePage(
       'img[loading="lazy"],img[data-src],img[data-srcset],source[data-srcset],source[srcset],picture,video[poster],video[data-src],[data-bg],[data-background],[data-bg-image],[data-lazy-background],[style*="background"]',
     )).slice(0, budget.maxNodes);
     const started = Date.now();
+    const vh = window.innerHeight;
+    let lastMid = -1e9;
     for (const el of nodes) {
       if (Date.now() - started > 10_000) break;
+      // Already loaded, or close to the last node scrolled to (it was on screen then):
+      // nothing for a lazy loader to do.
+      if (el instanceof HTMLImageElement && el.complete && el.naturalWidth > 0
+        && !el.hasAttribute('data-src') && !el.hasAttribute('data-srcset')) continue;
+      const r = (el as HTMLElement).getBoundingClientRect();
+      const mid = r.top + window.scrollY + r.height / 2;
+      if (Math.abs(mid - lastMid) < vh * 0.3) continue;
       try {
         (el as HTMLElement).scrollIntoView({ block: 'center', inline: 'nearest' });
       } catch { /* ignore */ }
+      lastMid = mid;
       await delay(budget.pauseMs);
     }
     window.scrollTo(0, 0);
@@ -1771,6 +1947,7 @@ export async function capturePage(
     }, undefined, { timeout: deepMedia ? (IS_FAST ? 4_000 : 5_000) : (IS_FAST ? 2_000 : 2_000) });
   } catch { /* timeout is fine */ }
 
+  lap('section+force-lazy+img-wait');
   // Some sites keep images/videos only in lazy data-* attributes until custom JS runs.
   // Collect those URLs explicitly so the clone includes assets that never fired a request.
   const collectDomAssetUrls = () => page.evaluate(() => {
@@ -1990,6 +2167,7 @@ export async function capturePage(
     }
   }
 
+  lap('dom-assets+inline-css');
   // Fetch pending CSS-referenced assets in batches to avoid OOM from too many parallel fetches
   const PENDING_BATCH = IS_FAST ? 4 : 10;
   let failedPending = 0;
@@ -2027,6 +2205,7 @@ export async function capturePage(
     }
   }
 
+  lap('css-assets');
   // -- Interaction pass: click tabs/accordions/carousels to surface content ----
   // Never follow real links here — that would freeze the wrong page under this route.
   // Broad carousel selectors match slides too (Swiper's `swiper-slide-next` is a product
@@ -2066,8 +2245,11 @@ export async function capturePage(
             if (href && !href.startsWith('#') && !href.toLowerCase().startsWith('javascript:')) return;
           }
           const key = sel + '__' + idx;
-          if (seen.has(key)) return;
+          if (seen.has(key) || el.hasAttribute('data-clonyfy-ct')) return;
           seen.add(key);
+          // Pinned: a selector like [aria-expanded="false"] stops matching once a click
+          // opens it, and nth() then waited 30s for an element that wasn't there.
+          el.setAttribute('data-clonyfy-ct', String(results.length));
           results.push({ selector: sel, idx, text: el.textContent?.trim().slice(0, 30) ?? '' });
         });
       }
@@ -2134,9 +2316,10 @@ export async function capturePage(
         });
       }, ACTIVE_ATTRS).catch(() => {});
       await markCoveringLayers(page, 'base');
-      for (const target of clickTargets) {
+      for (const [ct] of clickTargets.entries()) {
         try {
-          const el = await page.locator(`${target.selector}`).nth(target.idx);
+          const el = page.locator(`[data-clonyfy-ct="${ct}"]`).first();
+          if (!(await el.count().catch(() => 0))) continue;
           if (!(await el.evaluate(isSafeClickTarget).catch(() => false))) continue;
           // Menu / popup toggles surface no API calls, and the layer they open would
           // be frozen over the page (a Webflow nav overlay covered a 3D hero).
@@ -2159,6 +2342,9 @@ export async function capturePage(
       await page.evaluate(() => {
         document.querySelectorAll('[data-clonyfy-rest-active]').forEach((el) => el.removeAttribute('data-clonyfy-rest-active'));
       }).catch(() => {});
+    }
+    if (clickTargets.length > 0) {
+      await page.evaluate(() => document.querySelectorAll('[data-clonyfy-ct]').forEach((el) => el.removeAttribute('data-clonyfy-ct'))).catch(() => {});
       await page.waitForLoadState('networkidle', { timeout: IS_FAST ? 2_000 : 6_000 }).catch(() => {});
     }
     });
@@ -2168,6 +2354,7 @@ export async function capturePage(
     throw new Error(`Interaction pass navigated away from ${pathnameOfUrl(pageUrl)}`);
   }
 
+  lap('interaction-pass');
   // Final networkidle wait after scroll + interaction
   await page.waitForLoadState('networkidle', { timeout: IS_FAST ? 2_000 : 8_000 }).catch(() => {});
 
@@ -2240,6 +2427,7 @@ export async function capturePage(
     }
   }
 
+  lap('networkidle+more-assets+cms');
   // Promote lazy-load attributes to real src/srcset BEFORE snapshotting.
   // Save As level: always prefer data-src / data-srcset when present so images
   // land in the frozen HTML even if IntersectionObserver never swapped them.
@@ -2302,6 +2490,7 @@ export async function capturePage(
     }, undefined, { timeout: deepMedia ? (IS_FAST ? 8_000 : 12_000) : (IS_FAST ? 4_000 : 10_000) });
   } catch { /* partial load is still better than an empty snapshot */ }
 
+  lap('pre-scroll-timeline');
   // Record scroll-linked animation (pinned stories, parallax, progress CSS vars,
   // reveal-on-scroll classes) before anything below freezes the page's state.
   let scrollTimeline: ScrollTimelineData | null = null;
@@ -2315,6 +2504,8 @@ export async function capturePage(
         new Promise<null>((resolve) => setTimeout(() => resolve(null), budget + 15_000)),
       ]);
     }
+    const stTimes = await page.evaluate(() => (window as any).__clonyfyStTimes || null).catch(() => null);
+    if (stTimes) logger.debug(`  [SCROLL TIMELINE] phases ${JSON.stringify(stTimes)}`);
     logger.debug(scrollTimeline
       ? `  [SCROLL TIMELINE] ${scrollTimeline.tracks.length} track(s), ${scrollTimeline.regions?.length || 0} region(s), ${scrollTimeline.anchors.length} anchor(s) in ${Date.now() - startedAt}ms`
       : `  [SCROLL TIMELINE] none recorded (budget ${budget}ms, took ${Date.now() - startedAt}ms)`);
@@ -2322,6 +2513,7 @@ export async function capturePage(
     logger.debug(`  [SCROLL TIMELINE WARN] ${(err as Error).message}`);
   }
 
+  lap('scroll-timeline');
   // Rasterize canvas/WebGL visuals into image frames so the clone keeps them — and
   // their motion — without site JS. The swap is deferred to the serialized HTML:
   // replacing a framework-owned <canvas> live crashes React on its next update.
@@ -2395,6 +2587,7 @@ export async function capturePage(
     }
   }
 
+  lap('canvas');
   // Freeze Next.js <Image> fill layouts for static HTML. Without hydration the
   // absolute-positioned img can collapse when parent dimensions are unset.
   await page.evaluate(() => {
@@ -2430,8 +2623,10 @@ export async function capturePage(
   // Framer Motion / scroll-reveal sites ship elements at opacity:0 and only animate
   // them in via JS. In a static snapshot (and especially on serverless where scroll
   // is fast) those elements stay invisible. Freeze the post-scroll visible state.
+  lap('pre-nav-reveal');
   await revealNavDropdownLinks(page);
 
+  lap('nav-reveal');
   // Shopify brochure sections use Tailwind opacity-0 + delay-500/duration-1000.
   // Give transitions time to finish, hydrate media, freeze videos to posters, then reveal.
   // Never let this enrichment fail the whole page capture (OOM/timeout → 0 pages).
@@ -2891,6 +3086,7 @@ export async function capturePage(
     logger.debug(`  [VISIBILITY FREEZE WARN] ${(err as Error).message}`);
   });
 
+  lap('deepmedia+videos+layers+reveal');
   // Visual freeze: screenshot empty JS graphic shells (Lottie/bento/animation hosts
   // with size but no <img>) and replace with a still — Save As cannot run those players.
   try {
@@ -3043,6 +3239,7 @@ export async function capturePage(
     logger.debug(`  [CAROUSEL NORMALIZE WARN] ${(err as Error).message}`);
   });
 
+  lap('shell-screens+motion');
   // Record how nav menus open so the clone can replay them without site JS.
   // The recorder stops hovering at its budget and still returns the menus it recorded;
   // the race only guards against a hung page (it must outlast the recorder's own wrap-up).
@@ -3083,6 +3280,7 @@ export async function capturePage(
     if (reset) logger.debug(`  [SCRIPT-BUILT] reset ${reset} container(s) the page's own JS rebuilds`);
   }
 
+  lap('nav-recorder+scriptbuilt');
   // Natively loaded assets still being copied must land before the HTML is rewritten.
   await Promise.race([
     Promise.allSettled([...pendingNativeSaves]),
@@ -3235,6 +3433,7 @@ export async function capturePage(
     logger.debug(`  [DEFERRED DOM WARN] ${(err as Error).message}`);
   }
 
+  lap('asset-wait+marks+css-in-js+content');
   // Shopify/Remix/Next sometimes paint an Application Error / __next_error__
   // boundary mid-capture when stubbed XHR/JS races hydration, or when in-page
   // /_assets replacements 404 against the live origin. Prefer a reload snapshot.
@@ -3291,114 +3490,7 @@ export async function capturePage(
 
   // Extract real page links, including SPA routes recorded from pushState/replaceState.
   const origin = new URL(pageUrl).origin;
-  const linkData = await page.evaluate((origin: string) => {
-    const found = new Set<string>();
-    const navFound = new Set<string>();
-    // Links on other hosts: some are the same site under an alias host (see siteAliases).
-    const foreign = new Set<string>();
-    const foreignNav = new Set<string>();
-    const push = (value: string | null | undefined, nav = false) => {
-      if (!value) return;
-      try {
-        const href = new URL(value, window.location.href).href;
-        if (href.startsWith(origin)) {
-          found.add(href);
-          if (nav) navFound.add(href);
-        } else if (/^https?:/i.test(href) && foreign.size < 400) {
-          foreign.add(href);
-          if (nav) foreignNav.add(href);
-        }
-      } catch {
-        // Ignore invalid route-like values.
-      }
-    };
-
-    // Primary chrome only — do NOT include footer (country/locale pickers flood the crawl).
-    const primaryNavSelectors = [
-      'header nav a[href]',
-      'header [role="navigation"] a[href]',
-      'nav[aria-label] a[href]',
-      '[role="navigation"] a[href]',
-      'header a[href]',
-      '[data-js-target="nav"] a[href]',
-      '[class*="GlobalNav"] a[href]',
-      '[class*="global-nav"] a[href]',
-      '[class*="PrimaryNav"] a[href]',
-      '[class*="primary-nav"] a[href]',
-      '[class*="SiteHeader"] a[href]',
-      '[class*="site-header"] a[href]',
-      '[class*="MegaMenu"] a[href]',
-      '[class*="mega-menu"] a[href]',
-      '[class*="Dropdown"] a[href]',
-      '[class*="dropdown-menu"] a[href]',
-    ].join(',');
-    document.querySelectorAll(primaryNavSelectors).forEach((a) => {
-      const el = a as HTMLAnchorElement;
-      // Skip language/region switchers inside the header.
-      if (el.closest('[aria-label*="anguage" i], [aria-label*="ocale" i], [aria-label*="ountr" i], [aria-label*="egion" i], [data-testid*="locale" i], [data-testid*="language" i], [class*="Locale" i], [class*="locale-picker" i], [class*="Language" i], [class*="Country" i], [class*="region-picker" i]')) {
-        push(el.href, false);
-        return;
-      }
-      push(el.href, true);
-    });
-
-    document.querySelectorAll('a[href]').forEach((a) => push((a as HTMLAnchorElement).href));
-    document.querySelectorAll('[href],[to],[routerlink],[data-href],[data-url],[data-link],[data-route],[data-page]').forEach((el) => {
-      for (const attr of ['href', 'to', 'routerlink', 'data-href', 'data-url', 'data-link', 'data-route', 'data-page']) {
-        const val = el.getAttribute(attr);
-        if (val?.startsWith('/') || val?.startsWith(origin)) push(val);
-      }
-    });
-
-    // hreflang alternates are other-locale copies of this page — keep as low-priority links only.
-    document.querySelectorAll('link[rel][href]').forEach((el) => {
-      const rel = (el.getAttribute('rel') ?? '').toLowerCase();
-      if (rel.includes('alternate') && el.hasAttribute('hreflang')) {
-        push(el.getAttribute('href'), false);
-        return;
-      }
-      if (/(canonical|next|prev)/.test(rel)) push(el.getAttribute('href'));
-    });
-
-    document.querySelectorAll('meta[property="og:url"],meta[name="twitter:url"]').forEach((el) => {
-      push(el.getAttribute('content'));
-    });
-
-    const spaNavs = (window as Window & { __clonyfyNavs?: string[] }).__clonyfyNavs ?? [];
-    spaNavs.forEach((href) => push(href));
-
-    return { links: [...found], navLinks: [...navFound], foreign: [...foreign], foreignNav: [...foreignNav] };
-  }, origin).catch((err) => {
-    logger.debug(`  [LINKS WARN] ${(err as Error).message}`);
-    return { links: [] as string[], navLinks: [] as string[], foreign: [] as string[], foreignNav: [] as string[] };
-  });
-  // Relative links resolve against the address actually opened (`/choicy/`), and a
-  // directory link keeps its slash so the crawler opens it the same way (navUrl).
-  const keepSlash = (link: string) => {
-    const clean = normalizePageUrl(link, navUrl);
-    if (!clean) return null;
-    let abs = link;
-    try { abs = new URL(link, navUrl).href; } catch { /* keep raw */ }
-    return trailingSlashVariant(abs, clean) || clean;
-  };
-  const links = linkData.links
-    .map(keepSlash)
-    .filter((link): link is string => !!link && new URL(link).origin === origin);
-  const navLinks = linkData.navLinks
-    .map(keepSlash)
-    .filter((link): link is string => !!link && new URL(link).origin === origin);
-  // The same site under an alias host (nuts.com links its menus to shop.nuts.com, which
-  // redirects to nuts.com): crawl those pages as the site's own.
-  if (hooks.siteLinkResolver && linkData.foreign.length) {
-    const foreignNav = new Set(linkData.foreignNav);
-    for (const link of linkData.foreign) {
-      const resolved = await hooks.siteLinkResolver(link).catch(() => null);
-      const clean = resolved ? normalizePageUrl(resolved, pageUrl) : null;
-      if (!clean || new URL(clean).origin !== origin) continue;
-      links.push(clean);
-      if (foreignNav.has(link)) navLinks.push(clean);
-    }
-  }
+  const { links, navLinks } = await collectPageLinks();
 
   // Last look at the live page: how the site keeps content below a header that is fixed
   // on small screens. Runs after the snapshot was taken, so it cannot change it.
