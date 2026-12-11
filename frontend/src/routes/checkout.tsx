@@ -318,7 +318,11 @@ function CheckoutPage() {
               <ArrowLeft className="h-[18px] w-[18px]" />
             </button>
             {/* Signed-in page: the logo stays in the app (dashboard), never the marketing site. */}
-            <Link to="/dashboard" aria-label="Clonyfy dashboard" className="flex items-center gap-2">
+            <Link
+              to="/dashboard"
+              aria-label="Clonyfy dashboard"
+              className="flex items-center gap-2"
+            >
               <BrandMark className="h-6 w-6" />
               <span className="text-sm font-medium">Clonyfy</span>
             </Link>

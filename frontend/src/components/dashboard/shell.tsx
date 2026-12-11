@@ -59,41 +59,41 @@ function Sidebar({
         </Link>
       </div>
       <div className="dashboard-sidebar-body" data-lenis-prevent>
-      <nav aria-label="Dashboard" className="flex flex-col gap-1">
-        {NAV.map((item) => (
-          <Link
-            key={item.to}
-            to={item.to}
-            activeOptions={{ exact: item.exact }}
-            onClick={onNavigate}
-            className="flex min-h-11 items-center gap-3 rounded-full px-4 py-3 text-sm text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground data-[status=active]:bg-accent data-[status=active]:text-foreground"
-          >
-            <item.icon size={16} />
-            {item.label}
-          </Link>
-        ))}
-      </nav>
-      <section>
-        {/* Text lines up with the nav icons above (px-4), boxes with the nav pills. */}
-        <h2 className="eyebrow mb-3 px-4">History</h2>
-        <CaptureSearch value={query} onChange={setQuery} label="Filter clones" />
-        <ul className="mt-3 space-y-1">
-          {list.map((job) => (
-            <li key={job.id}>
-              <button
-                onClick={() => onSelect(job)}
-                className="flex w-full flex-col gap-1 rounded-2xl px-4 py-3 text-left hover:bg-accent/60"
-              >
-                <span className="block w-full truncate text-sm">{job.domain}</span>
-                <CaptureStatus status={job.status} />
-              </button>
-            </li>
+        <nav aria-label="Dashboard" className="flex flex-col gap-1">
+          {NAV.map((item) => (
+            <Link
+              key={item.to}
+              to={item.to}
+              activeOptions={{ exact: item.exact }}
+              onClick={onNavigate}
+              className="flex min-h-11 items-center gap-3 rounded-full px-4 py-3 text-sm text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground data-[status=active]:bg-accent data-[status=active]:text-foreground"
+            >
+              <item.icon size={16} />
+              {item.label}
+            </Link>
           ))}
-          {!list.length && (
-            <li className="px-4 py-4 text-xs text-muted-foreground">No clones match.</li>
-          )}
-        </ul>
-      </section>
+        </nav>
+        <section>
+          {/* Text lines up with the nav icons above (px-4), boxes with the nav pills. */}
+          <h2 className="eyebrow mb-3 px-4">History</h2>
+          <CaptureSearch value={query} onChange={setQuery} label="Filter clones" />
+          <ul className="mt-3 space-y-1">
+            {list.map((job) => (
+              <li key={job.id}>
+                <button
+                  onClick={() => onSelect(job)}
+                  className="flex w-full flex-col gap-1 rounded-2xl px-4 py-3 text-left hover:bg-accent/60"
+                >
+                  <span className="block w-full truncate text-sm">{job.domain}</span>
+                  <CaptureStatus status={job.status} />
+                </button>
+              </li>
+            ))}
+            {!list.length && (
+              <li className="px-4 py-4 text-xs text-muted-foreground">No clones match.</li>
+            )}
+          </ul>
+        </section>
       </div>
     </div>
   );
@@ -128,77 +128,77 @@ export function DashboardShell({ children }: { children: ReactNode }) {
         <Sidebar onSelect={setSelected} />
       </aside>
       <div className="flex min-w-0 flex-1 flex-col">
-      <header className="sticky top-0 z-40 h-[72px] shrink-0 border-b border-border bg-background/95 backdrop-blur-xl">
-        <div className="flex h-full items-center justify-between gap-3 px-4 md:px-8">
-          <div className="flex min-w-0 items-center gap-3">
-            <Sheet open={open} onOpenChange={setOpen}>
-              <SheetTrigger asChild>
-                <button
-                  className="grid h-11 w-11 shrink-0 place-items-center rounded-full border border-border lg:hidden"
-                  aria-label="Open menu"
+        <header className="sticky top-0 z-40 h-[72px] shrink-0 border-b border-border bg-background/95 backdrop-blur-xl">
+          <div className="flex h-full items-center justify-between gap-3 px-4 md:px-8">
+            <div className="flex min-w-0 items-center gap-3">
+              <Sheet open={open} onOpenChange={setOpen}>
+                <SheetTrigger asChild>
+                  <button
+                    className="grid h-11 w-11 shrink-0 place-items-center rounded-full border border-border lg:hidden"
+                    aria-label="Open menu"
+                  >
+                    <Menu size={18} />
+                  </button>
+                </SheetTrigger>
+                <SheetContent
+                  side="left"
+                  className="dashboard-shell w-[min(320px,calc(100vw-16px))] p-0 [&>button]:right-3 [&>button]:top-[14px] [&>button]:grid [&>button]:h-11 [&>button]:w-11 [&>button]:place-items-center"
+                  data-lenis-prevent
                 >
-                  <Menu size={18} />
-                </button>
-              </SheetTrigger>
-              <SheetContent
-                side="left"
-                className="dashboard-shell w-[min(320px,calc(100vw-16px))] p-0 [&>button]:right-3 [&>button]:top-[14px] [&>button]:grid [&>button]:h-11 [&>button]:w-11 [&>button]:place-items-center"
-                data-lenis-prevent
+                  <SheetTitle className="sr-only">Dashboard navigation</SheetTitle>
+                  <SheetDescription className="sr-only">
+                    Navigate your workspace or inspect a recent capture.
+                  </SheetDescription>
+                  <Sidebar onNavigate={() => setOpen(false)} onSelect={setSelected} inDrawer />
+                </SheetContent>
+              </Sheet>
+              {/* Below lg the sidebar is a drawer, so the top bar carries the brand. */}
+              <Link to="/dashboard" aria-label="Clonyfy dashboard" className="shrink-0 lg:hidden">
+                <span className="block sm:hidden">
+                  <BrandMark className="h-7 w-7" />
+                </span>
+                <span className="hidden sm:block">
+                  <Brand />
+                </span>
+              </Link>
+              {current !== "Clone" && (
+                <span className="hidden text-sm text-muted-foreground lg:block">{current}</span>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <Link
+                to="/dashboard"
+                aria-label="New clone"
+                className="inline-flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-full bg-primary px-3 py-3 text-sm font-medium text-primary-foreground sm:px-4"
               >
-                <SheetTitle className="sr-only">Dashboard navigation</SheetTitle>
-                <SheetDescription className="sr-only">
-                  Navigate your workspace or inspect a recent capture.
-                </SheetDescription>
-                <Sidebar onNavigate={() => setOpen(false)} onSelect={setSelected} inDrawer />
-              </SheetContent>
-            </Sheet>
-            {/* Below lg the sidebar is a drawer, so the top bar carries the brand. */}
-            <Link to="/dashboard" aria-label="Clonyfy dashboard" className="shrink-0 lg:hidden">
-              <span className="block sm:hidden">
-                <BrandMark className="h-7 w-7" />
-              </span>
-              <span className="hidden sm:block">
-                <Brand />
-              </span>
-            </Link>
-            {current !== "Clone" && (
-              <span className="hidden text-sm text-muted-foreground lg:block">{current}</span>
-            )}
+                <Plus size={16} />
+                <span className="hidden sm:inline">New clone</span>
+              </Link>
+              <Link
+                to="/dashboard/settings"
+                aria-label="Account settings"
+                className="grid h-11 w-11 place-items-center rounded-full border border-border text-xs"
+                title={user?.email || "Settings"}
+              >
+                {initial}
+              </Link>
+              <button
+                type="button"
+                aria-label="Log out"
+                className="grid h-11 w-11 place-items-center rounded-full border border-border"
+                onClick={() => {
+                  void (async () => {
+                    await logout();
+                    toast.success("Signed out.");
+                    await navigate({ to: "/login" });
+                  })();
+                }}
+              >
+                <LogOut size={16} />
+              </button>
+            </div>
           </div>
-          <div className="flex items-center gap-2">
-            <Link
-              to="/dashboard"
-              aria-label="New clone"
-              className="inline-flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-full bg-primary px-3 py-3 text-sm font-medium text-primary-foreground sm:px-4"
-            >
-              <Plus size={16} />
-              <span className="hidden sm:inline">New clone</span>
-            </Link>
-            <Link
-              to="/dashboard/settings"
-              aria-label="Account settings"
-              className="grid h-11 w-11 place-items-center rounded-full border border-border text-xs"
-              title={user?.email || "Settings"}
-            >
-              {initial}
-            </Link>
-            <button
-              type="button"
-              aria-label="Log out"
-              className="grid h-11 w-11 place-items-center rounded-full border border-border"
-              onClick={() => {
-                void (async () => {
-                  await logout();
-                  toast.success("Signed out.");
-                  await navigate({ to: "/login" });
-                })();
-              }}
-            >
-              <LogOut size={16} />
-            </button>
-          </div>
-        </div>
-      </header>
+        </header>
         <main
           id="dashboard-content"
           tabIndex={-1}

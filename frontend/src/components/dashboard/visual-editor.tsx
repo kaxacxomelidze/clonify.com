@@ -352,7 +352,6 @@ export function VisualEditor({
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [outDir]);
 
   const onApplyTheme = async (nextId: string | null) => {
