@@ -70,6 +70,30 @@ const GENERIC_FAILURE = /^(Clone process exited with code.*|Fatal error|at\s.*|)
 const FAILURE_LINE =
   /\[ERROR\]|^\s*Error:|robots\.txt blocks|captured 0 pages|timed out|Could not start|protected by/i;
 
+/** The cloner's "robots.txt blocks cloning" failure — offer a one-click retry without it. */
+const ROBOTS_BLOCK = /robots\.txt (blocks|disallows)/i;
+
+/** Protected site on the free plan: the Helper extension needs a paid plan. */
+function HelperPaidNotice({ site, vendor }: { site: string; vendor: string }) {
+  return (
+    <section className="surface rounded-3xl p-5 md:p-8" aria-label="Extension needed">
+      <p className="eyebrow">Extension needed</p>
+      <h2 className="mt-2 font-display text-2xl">{site} needs the Clonyfy Helper extension.</h2>
+      <p className="mt-3 max-w-2xl text-sm leading-relaxed text-muted-foreground">
+        {site} is protected by {vendor}, so our servers can&apos;t open it. Install the Clonyfy
+        Helper extension and it clones the site from your own browser. The extension is available
+        after you buy a plan.
+      </p>
+      <Link
+        to="/dashboard/billing"
+        className="dashboard-button mt-5 inline-flex bg-primary text-primary-foreground"
+      >
+        Choose a plan to use the extension
+      </Link>
+    </section>
+  );
+}
+
 /** Strip every log prefix the server and cloner stack up ("[ERROR] [ERROR]   Error: …"). */
 function cleanLogLine(line: string) {
   return line.replace(/^(?:\s*\[(?:ERROR|WARN|INFO)\]|\s*Error:)+\s*/i, "").trim();
@@ -123,6 +147,8 @@ function ClonePage() {
   const fullSiteAllowed =
     user?.planLimits?.fullSiteAllowed === true || usage?.limits?.fullSiteAllowed === true;
   const useMax = fullSiteAllowed && maxMode;
+  /** The Clonyfy Helper extension comes with any paid plan. */
+  const helperAllowed = !!user && String(user.plan || "free").toLowerCase() !== "free";
   const planMaxPages = user?.planLimits?.maxPages ?? usage?.limits?.maxPages ?? 60;
   const pickLimit = fullSiteAllowed
     ? (user?.planLimits?.fullSiteMaxPages ?? usage?.limits?.fullSiteMaxPages ?? planMaxPages)
@@ -342,7 +368,7 @@ function ClonePage() {
     setPhase("running");
   }, []);
 
-  async function start(source = url, sample = false) {
+  async function start(source = url, sample = false, opts: { ignoreRobots?: boolean } = {}) {
     if (busy) return;
     // Picked pages (not for the sample buttons, which clone a demo site the usual way).
     const pages = mode === "pick" && !sample ? picked : null;
@@ -382,6 +408,7 @@ function ClonePage() {
       }
       if (!pages) setUrl(parsed.href);
       setHelperOffer(null);
+      const ignoreRobotsNow = opts.ignoreRobots === true || !respectRobots;
       const { startClone } = await import("@/lib/api");
       const job = await startClone(
         pages && picker
@@ -389,14 +416,14 @@ function ClonePage() {
               url: pages.includes(picker.siteUrl) ? picker.siteUrl : (pages[0] ?? picker.siteUrl),
               maxPages: pages.length,
               depth: 1,
-              ignoreRobots: !respectRobots,
+              ignoreRobots: ignoreRobotsNow,
               pages,
             }
           : {
               url: parsed.href,
               maxPages: useMax ? 1 : maxPages,
               depth: useMax ? 1 : depth,
-              ignoreRobots: !respectRobots,
+              ignoreRobots: ignoreRobotsNow,
               fullSite: useMax,
             },
       );
@@ -406,7 +433,7 @@ function ClonePage() {
         // For Max, show captured count (starts at 0). Otherwise keep page budget for progress %.
         pages: useMax ? 0 : pages ? pages.length : job.maxPages || maxPages,
         depth: job.depth || depth,
-        respectRobots,
+        respectRobots: !ignoreRobotsNow,
         fullSite: !!(job.fullSite || useMax),
         ...(job.outDir ? { outDir: job.outDir } : {}),
         ...(job.startedAt ? { startedAt: job.startedAt } : {}),
@@ -611,10 +638,34 @@ function ClonePage() {
             {error}
           </p>
         )}
+        {error && ROBOTS_BLOCK.test(error) && (
+          <div className="mt-3 rounded-2xl border border-border p-4 text-sm">
+            <p className="leading-relaxed">
+              This site&apos;s robots.txt asks crawlers to stay out. Turn off{" "}
+              <strong>Respect robots.txt</strong> and the site will clone fully. Only do this if you
+              have permission to copy the site.
+            </p>
+            <button
+              type="button"
+              className="dashboard-button mt-3 bg-primary text-primary-foreground"
+              disabled={busy}
+              onClick={() => {
+                setRespectRobots(false);
+                void start(url, false, { ignoreRobots: true });
+              }}
+            >
+              <RotateCcw size={14} />
+              Turn off robots.txt and clone again
+            </button>
+          </div>
+        )}
       </form>
 
       {phase === "idle" && <CapturePipeline />}
-      {run && phase === "protected" && helperOffer && (
+      {run && phase === "protected" && helperOffer && !helperAllowed && (
+        <HelperPaidNotice site={run.domain.replace(/^www\./, "")} vendor={helperOffer.vendor} />
+      )}
+      {run && phase === "protected" && helperOffer && helperAllowed && (
         <ProtectedSiteCard
           key={helperOffer.token}
           site={run.domain.replace(/^www\./, "")}

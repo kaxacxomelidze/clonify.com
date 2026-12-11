@@ -6368,6 +6368,11 @@ async function handleRequest(req, res) {
       && timingSafeEqual(Buffer.from(token), Buffer.from(expected));
     if (!job || !tokenOk) return json(res, { error: 'This capture is not valid any more. Start the clone again.' }, 404);
     if (Date.now() > job.helper.expiresAt) return json(res, { error: 'This capture expired. Start the clone again.' }, 410);
+    // The Clonyfy Helper extension is a paid-plan feature.
+    const helperOwner = job.userId ? await getUserById(job.userId).catch(() => null) : null;
+    if (!helperOwner || !isPaidPlan(helperOwner.plan)) {
+      return json(res, { error: 'The Clonyfy Helper extension is available after you buy a plan. Choose one on the Subscription page, then clone the site again.' }, 402);
+    }
     if (job.status !== 'needs_helper' || typeof job.finalize !== 'function' || job.helperUploading) {
       return json(res, { error: 'This clone can no longer receive a capture. Start the clone again.' }, 409);
     }

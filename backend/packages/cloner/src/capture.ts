@@ -2026,6 +2026,55 @@ export async function capturePage(
   });
 
   let domAssetUrls = await collectDomAssetUrls();
+  // Media the site's own JS loads only on interaction (click-to-play tours, step videos,
+  // panoramas, 3D models) never hits the network during capture, so it was never saved —
+  // and the preview's fallback to the original server fails when that server sends
+  // Cross-Origin-Resource-Policy: same-origin. Pull same-origin media paths out of the
+  // page's scripts (inline + same-origin files) so the clone holds them.
+  const scriptMediaUrls = await page.evaluate(async () => {
+    const MEDIA = /(["'`])((?:https?:\/\/[^"'`\s/]+)?(?:\.{0,2}\/)?(?:[\w@~%+.-]+\/){0,8}[\w@~%+.-]+\.(?:mp4|webm|m4v|mov|mp3|m4a|wav|ogg|jpe?g|png|webp|avif|gif|glb|gltf|hdr|ktx2|splinecode|riv|lottie))(?:\?[^"'`\s]*)?\1/gi;
+    const texts: string[] = [];
+    document.querySelectorAll('script:not([src])').forEach((s) => {
+      const t = s.textContent || '';
+      if (t.length < 3_000_000) texts.push(t);
+    });
+    const srcs = [...document.querySelectorAll('script[src]')]
+      .map((s) => { try { return new URL(s.getAttribute('src') || '', location.href); } catch { return null; } })
+      .filter((u): u is URL => !!u && u.origin === location.origin)
+      .slice(0, 8);
+    await Promise.all(srcs.map(async (u) => {
+      try {
+        const ctl = new AbortController();
+        const timer = setTimeout(() => ctl.abort(), 5000);
+        const r = await fetch(u.href, { signal: ctl.signal, credentials: 'same-origin' });
+        clearTimeout(timer);
+        if (!r.ok) return;
+        const t = await r.text();
+        if (t.length < 3_000_000) texts.push(t);
+      } catch { /* ignore */ }
+    }));
+    const out = new Set<string>();
+    for (const t of texts) {
+      for (const m of t.matchAll(MEDIA)) {
+        const raw = m[2];
+        if (raw.includes('${') || raw.startsWith('//')) continue;
+        try {
+          const u = new URL(raw, location.href);
+          if (u.origin !== location.origin) continue;
+          out.add(u.href.split('#')[0]);
+        } catch { /* ignore */ }
+        if (out.size >= 80) return [...out];
+      }
+    }
+    return [...out];
+  }).catch((err) => {
+    logger.debug(`  [SCRIPT MEDIA WARN] ${(err as Error).message}`);
+    return [] as string[];
+  });
+  const newScriptMedia = scriptMediaUrls.filter((u) => !assetMap.has(u) && !domAssetUrls.includes(u));
+  if (newScriptMedia.length) {
+    logger.debug(`  [SCRIPT MEDIA] ${newScriptMedia.length} media file(s) referenced only from the page's scripts`);
+  }
   // Shopify brochure media is often only referenced inside React Router JSON payloads.
   // Pull those CDN URLs from the raw HTML so we download posters/images even when
   // <img>/<video> tags are not in the DOM yet.
@@ -2061,6 +2110,8 @@ export async function capturePage(
   const domAssetUrlsToFetch = Number.isFinite(domAssetCap)
     ? [...domAssetUrls].sort((a, b) => domAssetUrlScore(b) - domAssetUrlScore(a)).slice(0, domAssetCap as number)
     : domAssetUrls;
+  // Script-only media stays outside the DOM cap: a click-driven page has nothing else.
+  for (const u of newScriptMedia) if (!domAssetUrlsToFetch.includes(u)) domAssetUrlsToFetch.push(u);
   for (const u of domAssetUrlsToFetch) {
     if (!assetMap.has(u) && !shouldSkipAsset(u) && !ABORT_PATTERNS.some((p) => p.test(u))) {
       pendingAssets.push(async () => {
