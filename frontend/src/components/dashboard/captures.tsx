@@ -225,7 +225,9 @@ export function CaptureDetails({
     try {
       // New tab, on the page shown here: the interactive clone when it can be issued,
       // otherwise the previous live preview (which needs the clone's site URL).
-      const interactive = await fetchInteractivePreviewUrl(job.outDir, activeRoute).catch(() => null);
+      const interactive = await fetchInteractivePreviewUrl(job.outDir, activeRoute).catch(
+        () => null,
+      );
       let url = interactive?.url || "";
       if (!url) {
         const data = await previewClone(job.outDir);
@@ -411,8 +413,8 @@ export function CaptureDetails({
                   <p className="capture-pages__empty">No cloned page matches “{pageFilter}”.</p>
                 )}
                 <p className="capture-pages__hint">
-                  Only these pages are in your clone. In the preview, point at a link to see
-                  whether it opens a cloned page.
+                  Only these pages are in your clone. In the preview, point at a link to see whether
+                  it opens a cloned page.
                 </p>
               </section>
             )}
