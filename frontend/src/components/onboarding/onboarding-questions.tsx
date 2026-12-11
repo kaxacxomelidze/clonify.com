@@ -1,6 +1,6 @@
-import { useState, type ComponentType } from "react";
+import { useEffect, useRef, useState, type ComponentType } from "react";
 import {
-  ArrowRight,
+  ArrowLeft,
   Banknote,
   Briefcase,
   Building2,
@@ -85,7 +85,15 @@ export function onboardingQuestionsDone(): boolean {
 export function OnboardingQuestions({ onDone }: { onDone: () => void }) {
   const [index, setIndex] = useState(0);
   const [choice, setChoice] = useState<string | null>(null);
+  const advancing = useRef<number | null>(null);
   const q = QUESTIONS[index]!;
+
+  useEffect(
+    () => () => {
+      if (advancing.current) window.clearTimeout(advancing.current);
+    },
+    [],
+  );
 
   function next(answer: string | null) {
     track(q.event, { question: q.key, answer: answer ?? "skipped", skipped: !answer }, false);
@@ -105,66 +113,95 @@ export function OnboardingQuestions({ onDone }: { onDone: () => void }) {
     else setIndex(index + 1);
   }
 
+  /** One click per question: show the pick briefly, then move on. */
+  function pick(id: string) {
+    if (advancing.current) return;
+    setChoice(id);
+    advancing.current = window.setTimeout(() => {
+      advancing.current = null;
+      next(id);
+    }, 260);
+  }
+
+  function back() {
+    if (advancing.current || index === 0) return;
+    setChoice(null);
+    setIndex(index - 1);
+  }
+
   return (
-    <div className="flow-card p-6 sm:p-8">
-      <div className="flow-kicker flex items-center justify-between">
-        <span>
-          Personalization · {index + 1} of {QUESTIONS.length}
+    <div className="flow-card p-6 sm:p-7">
+      <div className="flex items-center justify-between gap-4">
+        <span className="flow-kicker">
+          Question {index + 1} of {QUESTIONS.length}
         </span>
-        <span className="tabular-nums">{Math.round(((index + 1) / QUESTIONS.length) * 100)}%</span>
+        <div className="flex gap-1" aria-hidden="true">
+          {QUESTIONS.map((item, i) => (
+            <span
+              key={item.key}
+              className={cn(
+                "h-1 w-6 rounded-full transition-colors duration-300",
+                i <= index ? "bg-foreground" : "bg-foreground/15",
+              )}
+            />
+          ))}
+        </div>
       </div>
-      <div className="flow-bar mt-3">
-        <span style={{ width: `${((index + 1) / QUESTIONS.length) * 100}%` }} />
-      </div>
-      <h2 className="mt-6 font-display text-2xl font-medium tracking-[-0.03em] sm:text-3xl">{q.title}</h2>
-      {q.subtitle && <p className="mt-1 text-sm text-muted-foreground">{q.subtitle}</p>}
-      <div role="radiogroup" aria-label={q.title} className="mt-6 space-y-2.5">
-        {q.options.map((o) => {
-          const Icon = o.icon;
-          const active = choice === o.id;
-          return (
-            <button
-              key={o.id}
-              type="button"
-              role="radio"
-              aria-checked={active}
-              onClick={() => setChoice(o.id)}
-              className="flow-option"
-            >
-              <span className="flow-option-icon">
-                <Icon className="h-[18px] w-[18px]" />
-              </span>
-              <span className="flex-1 font-medium">{o.label}</span>
-              <span
-                aria-hidden="true"
-                className={cn(
-                  "grid h-5 w-5 shrink-0 place-items-center rounded-full border transition-colors",
-                  active
-                    ? "border-[var(--flow-green)] bg-[var(--flow-green)] text-black"
-                    : "border-muted-foreground/50",
-                )}
+      <div key={q.key} className="flow-question-in">
+        <h2 className="mt-5 font-display text-xl font-medium tracking-[-0.02em] sm:text-2xl">
+          {q.title}
+        </h2>
+        {q.subtitle && <p className="mt-1 text-sm text-muted-foreground">{q.subtitle}</p>}
+        <div role="radiogroup" aria-label={q.title} className="mt-5 grid gap-2">
+          {q.options.map((o) => {
+            const Icon = o.icon;
+            const active = choice === o.id;
+            return (
+              <button
+                key={o.id}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                onClick={() => pick(o.id)}
+                className="flow-option"
               >
-                {active && <Check className="h-3 w-3" strokeWidth={3} />}
-              </span>
-            </button>
-          );
-        })}
+                <span className="flow-option-icon">
+                  <Icon className="h-4 w-4" />
+                </span>
+                <span className="flex-1 font-medium">{o.label}</span>
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    "grid h-5 w-5 shrink-0 place-items-center rounded-full border transition-colors",
+                    active
+                      ? "border-[var(--flow-green)] bg-[var(--flow-green)] text-black"
+                      : "border-muted-foreground/40",
+                  )}
+                >
+                  {active && <Check className="h-3 w-3" strokeWidth={3} />}
+                </span>
+              </button>
+            );
+          })}
+        </div>
       </div>
-      <button
-        type="button"
-        disabled={!choice}
-        onClick={() => next(choice)}
-        className="flow-cta mt-6"
-      >
-        Continue <ArrowRight className="h-4 w-4" />
-      </button>
-      <button
-        type="button"
-        onClick={() => next(null)}
-        className="mt-2 block w-full py-2 text-center text-xs text-muted-foreground hover:text-foreground"
-      >
-        Skip
-      </button>
+      <div className="mt-5 flex items-center justify-between text-xs">
+        <button
+          type="button"
+          onClick={back}
+          disabled={index === 0}
+          className="inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-muted-foreground transition-colors hover:text-foreground disabled:invisible"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" /> Back
+        </button>
+        <button
+          type="button"
+          onClick={() => next(null)}
+          className="rounded-md px-2 py-1.5 text-muted-foreground transition-colors hover:text-foreground"
+        >
+          Skip question
+        </button>
+      </div>
     </div>
   );
 }

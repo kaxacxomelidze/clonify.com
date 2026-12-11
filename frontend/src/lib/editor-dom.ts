@@ -37,6 +37,49 @@ const NOT_SELECTABLE = /^(HTML|HEAD|BODY|SCRIPT|STYLE|LINK|META|NOSCRIPT|TEMPLAT
 const INLINE_TEXT_TAGS =
   /^(SPAN|B|STRONG|I|EM|U|S|SMALL|MARK|CODE|SUP|SUB|A|ABBR|CITE|Q|TIME|LABEL|BR|FONT|DEL|INS|KBD)$/;
 
+/** Editor-only Content-Security-Policy tag; never saved. */
+export const EDITOR_CSP_ID = "clonyfy-editor-csp";
+/** Copies of <noscript> stylesheets shown on the canvas; never saved. */
+export const ATTR_NOSCRIPT_COPY = "data-clonyfy-noscript-copy";
+
+/**
+ * The canvas HTML for the editor iframe. The iframe allows scripts because Safari (and
+ * every iOS browser) delivers no events to the editor's listeners in a script-less
+ * sandbox, so clicking text did nothing there. The site's own code must still never run:
+ * this policy, placed before anything else in the document, blocks every script, inline
+ * handler and javascript: URL in the page. The editor's own code runs from the parent
+ * window, which this policy doesn't cover.
+ */
+export function editorFrameHtml(html: string): string {
+  if (!html) return html;
+  const csp = `<meta id="${EDITOR_CSP_ID}" http-equiv="Content-Security-Policy" content="script-src 'none'; object-src 'none'">`;
+  // After the doctype (anything before it would switch the page to quirks mode).
+  const doctype = /^\uFEFF?\s*<!doctype[^>]*>/i.exec(html);
+  return doctype
+    ? html.slice(0, doctype[0].length) + csp + html.slice(doctype[0].length)
+    : csp + html;
+}
+
+/**
+ * With scripts allowed the browser no longer renders <noscript>, but cloned pages often
+ * keep stylesheets there that the site's scripts would otherwise load (scripts never run
+ * on the canvas). Show those stylesheets, as marked copies that are never saved.
+ */
+function showNoscriptStyles(doc: Document) {
+  for (const ns of Array.from(doc.querySelectorAll("noscript"))) {
+    if (ns.nextElementSibling?.hasAttribute(ATTR_NOSCRIPT_COPY)) continue; // already shown
+    const raw = ns.textContent || "";
+    if (!/<(link|style)\b/i.test(raw)) continue;
+    const tpl = doc.createElement("template");
+    tpl.innerHTML = raw;
+    const styles = Array.from(tpl.content.querySelectorAll("link[rel~='stylesheet' i], style"));
+    for (const el of styles.reverse()) {
+      el.setAttribute(ATTR_NOSCRIPT_COPY, "");
+      ns.after(el);
+    }
+  }
+}
+
 export function installEditorChrome(doc: Document) {
   doc.body?.removeAttribute("contenteditable");
   doc.getElementById(EDITOR_STYLE_ID)?.remove();
@@ -44,6 +87,7 @@ export function installEditorChrome(doc: Document) {
   style.id = EDITOR_STYLE_ID;
   style.textContent = EDITOR_CSS;
   (doc.head || doc.documentElement).appendChild(style);
+  showNoscriptStyles(doc);
 }
 
 export function clearEditorAttrs(
@@ -59,6 +103,8 @@ export function clearEditorAttrs(
 export function htmlForSave(doc: Document): string {
   const clone = doc.documentElement.cloneNode(true) as HTMLElement;
   clone.querySelector(`#${EDITOR_STYLE_ID}`)?.remove();
+  clone.querySelector(`#${EDITOR_CSP_ID}`)?.remove();
+  clone.querySelectorAll(`[${ATTR_NOSCRIPT_COPY}]`).forEach((el) => el.remove());
   clearEditorAttrs(clone);
   clone.removeAttribute(ATTR_PREVIEW);
   clone

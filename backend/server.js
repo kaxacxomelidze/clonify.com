@@ -1212,6 +1212,10 @@ async function sendEmail(to, subject, html) {
 function mixpanelToken() {
   return String(process.env.MIXPANEL_TOKEN || '').trim();
 }
+/** Ingestion host: EU-residency projects only accept https://api-eu.mixpanel.com. */
+function mixpanelApiHost() {
+  return (String(process.env.MIXPANEL_API_HOST || '').trim() || 'https://api.mixpanel.com').replace(/\/+$/, '');
+}
 const mixpanelSettingKey = (userId) => `mixpanel_project_token:${String(userId || '')}`;
 
 function mixpanelTrackingSnippet(projectToken) {
@@ -1269,7 +1273,7 @@ function forwardToMixpanel(name, { userId = null, anonId = null, insertId = null
   if (anonId) properties.$device_id = anonId;
   if (userId) properties.$user_id = userId;
   if (ip) properties.ip = ip;
-  fetch('https://api.mixpanel.com/track', {
+  fetch(`${mixpanelApiHost()}/track`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'text/plain' },
     body: JSON.stringify([{ event: name, properties }]),
@@ -1280,7 +1284,7 @@ function forwardToMixpanel(name, { userId = null, anonId = null, insertId = null
 function mixpanelProfile(user) {
   const token = mixpanelToken();
   if (!token || !user?.id) return;
-  fetch('https://api.mixpanel.com/engage#profile-set', {
+  fetch(`${mixpanelApiHost()}/engage#profile-set`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'text/plain' },
     body: JSON.stringify([{

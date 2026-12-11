@@ -26,6 +26,9 @@ export function SmoothScroll({ children }: { children: ReactNode }) {
         smoothWheel: true,
         syncTouch: false,
         anchors: { offset: -100 },
+        // Scrollable panels (dialogs, side panels, lists) take the wheel themselves;
+        // otherwise Lenis swallowed it and their content below the fold was unreachable.
+        allowNestedScroll: true,
       });
       const tick = (time: number) => lenis.raf(time * 1000);
       gsap.ticker.add(tick);

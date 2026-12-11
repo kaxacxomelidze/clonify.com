@@ -257,7 +257,7 @@ export function AuthShell({
         </div>
       </header>
       <main className="auth-layout">
-        <section className="auth-story" aria-label={tr("A better starting point")}>
+        <section className="auth-story">
           <AuthArt />
           <div className="auth-story-copy">
             <h2>
