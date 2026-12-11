@@ -8,6 +8,7 @@ const NON_PAGE_EXTS = new Set([
   '.mjs', '.mov', '.mp3', '.mp4', '.ogg', '.ogv', '.otf', '.pdf', '.png', '.ppt',
   '.pptx', '.rar', '.rss', '.svg', '.tar', '.tgz', '.ttf', '.txt', '.wav', '.webm',
   '.webp', '.woff', '.woff2', '.xls', '.xlsx', '.xml', '.zip',
+  '.atom', '.ics', '.vcf', '.dmg', '.apk', '.epub',
 ]);
 
 const PAGE_EXTS = new Set([

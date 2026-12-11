@@ -47,6 +47,7 @@ const NON_PAGE_EXTS = new Set([
   '.mjs','.mov','.mp3','.mp4','.ogg','.ogv','.otf','.pdf','.png','.ppt',
   '.pptx','.rar','.rss','.svg','.tar','.tgz','.ttf','.txt','.wav','.webm',
   '.webp','.woff','.woff2','.xls','.xlsx','.xml','.zip',
+  '.atom','.ics','.vcf','.dmg','.apk','.epub',
 ]);
 const NAV_DELAY_MS = IS_FAST_CLONE ? 50 : 250;
 /** Entry pages tried (in order) when the start URL itself can't be captured. */
@@ -356,6 +357,9 @@ function shouldSkipPageUrl(url: string, startUrl?: string, fullSite = false): bo
     const ext = extname(pathname).toLowerCase();
     if (ext && NON_PAGE_EXTS.has(ext)) return true;
     if (/^\/cdn-cgi\//i.test(pathname)) return true;
+    // Machine endpoints (security.txt, apple-app-site-association, Shopify's /.well-known/ucp):
+    // never pages, yet stores link them and they used up a page slot.
+    if (/^\/\.well-known\//i.test(pathname)) return true;
     if (startUrl && shouldSkipLocaleVariant(url, startUrl, fullSite)) return true;
     return false;
   } catch {

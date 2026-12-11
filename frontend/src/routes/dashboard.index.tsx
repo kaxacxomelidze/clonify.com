@@ -296,7 +296,24 @@ function ClonePage() {
           void refreshJobs();
           setPhase("done");
           setProgress(100);
-          setNotice("Capture complete. Use Edit, ZIP, Figma, or GitHub below.");
+          // Pages the site's bot protection refused part-way through (rate limit, Cloudflare).
+          const blocked = new Set(
+            allLogs
+              .map((l) => /\[SKIP\]\s+(\S+?):\s*Blocked by (.+?) bot protection/i.exec(l))
+              .filter((m): m is RegExpExecArray => !!m)
+              .map((m) => `${m[1]}|${m[2]}`),
+          );
+          if (blocked.size) {
+            const vendor = [...blocked][0]?.split("|")[1] || "the site's";
+            setNotice(
+              `Capture complete, but ${blocked.size} page${blocked.size === 1 ? " was" : "s were"} blocked by ${vendor} bot protection and not cloned. ` +
+                (helperAllowed
+                  ? "Clone those pages again later, or with the Clonyfy Helper extension."
+                  : "The Clonyfy Helper extension can clone them from your browser — it's available after you buy a plan."),
+            );
+          } else {
+            setNotice("Capture complete. Use Edit, ZIP, Figma, or GitHub below.");
+          }
           return;
         }
         // Bot-protected site: offer the Clonyfy Helper instead of a dead end.
@@ -339,7 +356,17 @@ function ClonePage() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [phase, run?.id, run?.domain, run?.pages, run?.fullSite, maxPages, addJob, refreshJobs]);
+  }, [
+    phase,
+    run?.id,
+    run?.domain,
+    run?.pages,
+    run?.fullSite,
+    maxPages,
+    addJob,
+    refreshJobs,
+    helperAllowed,
+  ]);
 
   async function stopRunningClone() {
     if (!run?.id) return;

@@ -45,15 +45,18 @@ export function isThinSpaShell(html: string): boolean {
     .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
     .replace(/<!--[\s\S]*?-->/g, ' ');
 
-  if (/<div\s+id=["'](?:__next|root|app|__nuxt)["']\s*>\s*<\/div>/i.test(withoutNoise)) {
-    return true;
-  }
-
   const text = withoutNoise
     .replace(/<[^>]+>/g, ' ')
     .replace(/&[a-z]+;/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+
+  // An empty app root only means "unhydrated" when the page has nothing else to read:
+  // stores and CMS pages often carry an empty <div id="app"> for a widget next to the
+  // real content (resilia.shop: 15k chars of copy were rejected as a blank shell).
+  if (/<div\s+id=["'](?:__next|root|app|__nuxt)["']\s*>\s*<\/div>/i.test(withoutNoise) && text.length < 1500) {
+    return true;
+  }
 
   const hasSpaRoot = /id=["'](?:__next|root|app|__nuxt)["']/i.test(raw);
   // Almost no readable copy — typical unhydrated Next/React shell.

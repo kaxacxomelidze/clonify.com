@@ -141,6 +141,11 @@ async function setupRecorder(page: Page, maxTriggers: number, maxAddHtml: number
       for (const s of picked) if (s.contains(el) || el.contains(s)) return;
       if (!visible(el)) return;
       if ((el as HTMLButtonElement).type === 'submit' && el.closest('form')) return;
+      // Theme switches flip the whole site (and persist): never record them as interactions.
+      const themeIds = `${el.id || ''} ${typeof (el as HTMLElement).className === 'string' ? (el as HTMLElement).className : ''}`;
+      const themeLabel = `${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''}`;
+      if (/(?:theme|mode|scheme)[\s_-]*(?:toggle|switch|switcher|picker|selector|btn|button)|(?:toggle|switch)[\s_-]*(?:theme|mode|dark|light)|dark[\s_-]?mode|light[\s_-]?mode|night[\s_-]?mode|colou?r[\s_-]?scheme/i.test(themeIds)
+        || /\b(?:theme|dark mode|light mode|night mode|dark theme|light theme|colou?r (?:mode|scheme)|appearance)\b/i.test(themeLabel)) return;
       // Store actions change the shop's state, not the page's: clicking them put real
       // items in the cart (nuts.com product cards) and the badge count into the clone.
       if (COMMERCE_ACTION.test(`${el.textContent || ''} ${el.getAttribute('aria-label') || ''} ${el.getAttribute('name') || ''} ${typeof (el as HTMLElement).className === 'string' ? (el as HTMLElement).className : ''}`)

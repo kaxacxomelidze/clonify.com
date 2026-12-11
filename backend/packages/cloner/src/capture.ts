@@ -453,6 +453,49 @@ async function clearCoveringMarks(page: Page): Promise<void> {
   }).catch(() => {});
 }
 
+type RootTheme = { el: 'html' | 'body'; attrs: Record<string, string | null>; classes: string[] }[];
+
+/** Theme state of <html>/<body>: theme-ish attributes, theme-ish classes, color-scheme. */
+function readRootTheme(): RootTheme {
+  const ATTR = /^(?:data-)?(?:[\w-]*theme[\w-]*|[\w-]*color-?mode|[\w-]*colou?r-?scheme|mode|data-mode|data-bs-theme)$/i;
+  const CLS = /^(?:dark|light|dark-mode|light-mode|darkmode|lightmode|theme-[\w-]+|[\w-]+-theme|is-dark|is-light|night|day)$/i;
+  return (['html', 'body'] as const).map((name) => {
+    const el = name === 'html' ? document.documentElement : document.body;
+    const attrs: Record<string, string | null> = {};
+    if (el) {
+      for (const a of Array.from(el.attributes)) if (ATTR.test(a.name)) attrs[a.name] = a.value;
+      attrs['style:color-scheme'] = el.style.getPropertyValue('color-scheme') || null;
+    }
+    const classes = el ? Array.from(el.classList).filter((c) => CLS.test(c)) : [];
+    return { el: name, attrs, classes };
+  });
+}
+
+/** Puts back the theme state read by readRootTheme; returns how many things changed. */
+function restoreRootTheme(saved: { el: 'html' | 'body'; attrs: Record<string, string | null>; classes: string[] }[]): number {
+  const ATTR = /^(?:data-)?(?:[\w-]*theme[\w-]*|[\w-]*color-?mode|[\w-]*colou?r-?scheme|mode|data-mode|data-bs-theme)$/i;
+  const CLS = /^(?:dark|light|dark-mode|light-mode|darkmode|lightmode|theme-[\w-]+|[\w-]+-theme|is-dark|is-light|night|day)$/i;
+  let changed = 0;
+  for (const s of saved) {
+    const el = s.el === 'html' ? document.documentElement : document.body;
+    if (!el) continue;
+    for (const a of Array.from(el.attributes)) {
+      if (ATTR.test(a.name) && !(a.name in s.attrs)) { el.removeAttribute(a.name); changed++; }
+    }
+    for (const [name, value] of Object.entries(s.attrs)) {
+      if (name === 'style:color-scheme') {
+        if ((el.style.getPropertyValue('color-scheme') || null) !== value) {
+          if (value) el.style.setProperty('color-scheme', value); else el.style.removeProperty('color-scheme');
+          changed++;
+        }
+      } else if (value !== null && el.getAttribute(name) !== value) { el.setAttribute(name, value); changed++; }
+    }
+    for (const c of Array.from(el.classList)) if (CLS.test(c) && !s.classes.includes(c)) { el.classList.remove(c); changed++; }
+    for (const c of s.classes) if (!el.classList.contains(c)) { el.classList.add(c); changed++; }
+  }
+  return changed;
+}
+
 /** A control that opens the site's menu / drawer / popup rather than changing content. */
 function isMenuToggle(el: Element): boolean {
   if (el.closest('[aria-haspopup]:not([aria-haspopup="false"]),.w-nav-button,[class*="hamburger" i],[class*="burger" i],[class*="menu-button" i],[class*="menu-toggle" i],[class*="nav-toggle" i]')) return true;
@@ -468,6 +511,13 @@ function isSafeClickTarget(el: Element): boolean {
   };
   if (realLink(el.closest('a[href]'))) return false;
   if (Array.from(el.querySelectorAll('a[href]')).some(realLink)) return false;
+  // Theme switches: clicking one saved the clone in the other theme (qlyra.co, dark site →
+  // light snapshot with white nav text), and the choice persisted to every later page.
+  const themeCtl = el.closest('button, [role="button"], [role="switch"], a, label, input') || el;
+  const themeIds = `${themeCtl.id || ''} ${typeof (themeCtl as HTMLElement).className === 'string' ? (themeCtl as HTMLElement).className : ''}`;
+  const themeLabel = `${themeCtl.getAttribute('aria-label') || ''} ${themeCtl.getAttribute('title') || ''} ${(themeCtl.textContent || '').trim().slice(0, 40)}`;
+  if (/(?:theme|mode|scheme)[\s_-]*(?:toggle|switch|switcher|picker|selector|btn|button)|(?:toggle|switch)[\s_-]*(?:theme|mode|dark|light)|dark[\s_-]?mode|light[\s_-]?mode|night[\s_-]?mode|colou?r[\s_-]?scheme/i.test(themeIds)
+    || /\b(?:theme|dark mode|light mode|night mode|dark theme|light theme|colou?r (?:mode|scheme)|appearance)\b/i.test(themeLabel)) return false;
   // Opens a modal dialog over the page (e.g. bento cards): a dialog left open
   // covers the page and freezes its menus for the rest of the capture.
   if (el.closest('[aria-haspopup="dialog"]')) return false;
@@ -1027,6 +1077,17 @@ export function extractCssUrls(css: string): string[] {
 }
 
 // Rewrite url() references in CSS text
+/** Shopify cart endpoints (cart.js, cart.json, cart/add.js …) — never a page or asset. */
+const SHOPIFY_CART_PATH = /^\/cart(?:\.js|\.json|\/(?:add|change|update|clear)\.js(?:on)?)$/;
+function isShopifyCartUrl(url: string): boolean {
+  try { return SHOPIFY_CART_PATH.test(new URL(url).pathname); } catch { return false; }
+}
+const EMPTY_SHOPIFY_CART = JSON.stringify({ token: '', note: null, attributes: {}, item_count: 0, items: [], total_price: 0, original_total_price: 0, total_discount: 0, total_weight: 0, items_subtotal_price: 0, cart_level_discount_applications: [], requires_shipping: false, currency: '', sections: {} });
+/** Real cart calls allowed per store per clone; the rest are answered locally. */
+const SHOPIFY_CART_ORIGIN_BUDGET = 40;
+const shopifyCartCalls = new Map<string, number>();
+const shopifyCartLimited = new Set<string>();
+
 function mapAssetUrl(url: string, assetMap: Map<string, string>, baseUrl?: string): string | null {
   const clean = url.split('?')[0].split('#')[0];
   const direct = assetMap.get(url) ?? assetMap.get(clean);
@@ -1449,6 +1510,20 @@ export async function capturePage(
       return;
     }
 
+    // Shopify cart API: themes poll cart.js/cart.json, and when one answer is unusable they
+    // retry in a loop. With several capture tabs that storm got the store to rate-limit us
+    // (resilia.shop: 1000+ cart calls → HTTP 429 → Cloudflare blocked every later page).
+    // After the store refuses once, or past a per-origin budget, answer cart calls here.
+    if (isShopifyCartUrl(url)) {
+      const origin = (() => { try { return new URL(url).origin; } catch { return url; } })();
+      const seen = (shopifyCartCalls.get(origin) || 0) + 1;
+      shopifyCartCalls.set(origin, seen);
+      if (shopifyCartLimited.has(origin) || seen > SHOPIFY_CART_ORIGIN_BUDGET) {
+        await route.fulfill({ status: 200, contentType: 'application/json; charset=utf-8', body: EMPTY_SHOPIFY_CART }).catch(() => {});
+        return;
+      }
+    }
+
     // Stub JSON API responses that previously caused a pageerror SyntaxError
     if (cmsJsonStubs.has(url)) {
       logger.debug(`  [CMS STUB] ${url} -> {} (caused pageerror on prior load)`);
@@ -1569,11 +1644,11 @@ export async function capturePage(
     if ((resourceType === 'xhr' || resourceType === 'fetch') && contentType.includes('text/html') && status >= 400) {
       // Shopify's cart API: a bare {} makes themes print `cart.item_count` as "undefined"
       // in the header badge (nuts.com under rate limiting). Answer with an empty cart.
-      let shopifyCart = false;
-      try { shopifyCart = /^\/cart(?:\.js|\/(?:add|change|update|clear)\.js)$/.test(new URL(url).pathname); } catch { /* ignore */ }
-      const body = shopifyCart
-        ? JSON.stringify({ token: '', note: null, attributes: {}, item_count: 0, items: [], total_price: 0, original_total_price: 0, total_discount: 0, total_weight: 0, items_subtotal_price: 0, cart_level_discount_applications: [], requires_shipping: false, currency: '' })
-        : '{}';
+      const shopifyCart = isShopifyCartUrl(url);
+      if (shopifyCart && status === 429) {
+        try { shopifyCartLimited.add(new URL(url).origin); } catch { /* ignore */ }
+      }
+      const body = shopifyCart ? EMPTY_SHOPIFY_CART : '{}';
       logger.debug(`  [XHR STUB] ${url} -> HTTP ${status} text/html, substituting ${shopifyCart ? 'an empty Shopify cart' : '{}'}`);
       await route.fulfill({ status: 200, contentType: 'application/json; charset=utf-8', body });
       return;
@@ -1826,6 +1901,9 @@ export async function capturePage(
     page.waitForTimeout(8_000),
   ]);
   logger.debug(`  [STAGE] fonts ready/skip after ${Date.now() - navDoneAt}ms`);
+  // The page's theme as loaded (dark/light lives on <html>/<body>): capture clicks or
+  // scroll scripts may switch it, and the snapshot must keep the theme visitors see.
+  const loadedTheme = await page.evaluate(readRootTheme).catch(() => null);
 
   // Layers in the first viewport that are still hidden once the page has loaded are
   // hidden on purpose (inactive slider decks, the next scene of a layered hero, a
@@ -3488,6 +3566,10 @@ export async function capturePage(
       document.head.prepend(style);
     }
   }).catch((err) => logger.debug(`  [P NESTING WARN] ${(err as Error).message}`));
+  if (loadedTheme) {
+    const restored = await page.evaluate(restoreRootTheme, loadedTheme).catch(() => 0);
+    if (restored) logger.debug(`  [THEME] restored ${restored} theme attribute(s) changed during capture`);
+  }
   let html = await page.content();
   const deferredEdits = await page.evaluate(
     () => (window as unknown as { __clonyfyDeferred?: DeferredDomEdits }).__clonyfyDeferred || {},
@@ -3538,6 +3620,20 @@ export async function capturePage(
     if (!isThinSpaShell(retryShell)) {
       finalHtml = retryShell;
     } else {
+      if (process.env.CLONYFY_SHELL_DEBUG_DIR) {
+        try {
+          mkdirSync(process.env.CLONYFY_SHELL_DEBUG_DIR, { recursive: true });
+          writeFileSync(join(process.env.CLONYFY_SHELL_DEBUG_DIR, `${pathnameOfUrl(pageUrl).replace(/[^\w-]+/g, '_') || 'root'}.html`), retryShell);
+        } catch { /* debug only */ }
+      }
+      // A bot-check interstitial is not an empty page: say who blocked it, so the user is
+      // told the truth and offered the Helper (resilia.shop pages were "thin SPA shells").
+      const head = retryShell.slice(0, 200_000);
+      if (/cdn-cgi\/challenge-platform|_cf_chl_opt|cf-browser-verification|<title>\s*(?:Just a moment|Attention Required)/i.test(head)) {
+        throw new BotProtectionError('Cloudflare', 403);
+      }
+      const otherVendor = detectBotProtection(403, {}, head);
+      if (otherVendor) throw new BotProtectionError(otherVendor, 403);
       throw new Error(`Capture produced a thin SPA shell for ${pathnameOfUrl(pageUrl)}`);
     }
   }

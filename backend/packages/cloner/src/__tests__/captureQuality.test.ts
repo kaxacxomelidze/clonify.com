@@ -43,6 +43,10 @@ describe('isFrameworkErrorHtml', () => {
 });
 
 describe('isThinSpaShell', () => {
+  it('keeps a full page that also has an empty widget root (resilia.shop)', () => {
+    const copy = '<p>' + 'Oil of oregano supplements, shipping and contact details. '.repeat(60) + '</p>';
+    expect(isThinSpaShell(`<html><body><main>${copy}</main><div id="app"></div></body></html>`)).toBe(false);
+  });
   it('flags empty Next.js roots', () => {
     expect(isThinSpaShell('<!doctype html><html><body><div id="__next"></div></body></html>')).toBe(true);
     expect(isThinSpaShell('<html><body><div id="root"></div><script src="/app.js"></script></body></html>')).toBe(true);
