@@ -9,14 +9,13 @@ import {
   LogOut,
   PenTool,
   RefreshCw,
-  Sparkles,
 } from "lucide-react";
 import { BrandMark } from "@/components/site/brand";
 import { HardPaywall } from "@/components/dashboard/hard-paywall";
 import { CloneProgress } from "@/components/dashboard/clone-progress";
 import { VisualEditor } from "@/components/dashboard/visual-editor";
 import { EditorExportDialog } from "@/components/dashboard/editor-export";
-import { StepDots, StepRail } from "@/components/onboarding/step-rail";
+import { StepDots } from "@/components/onboarding/step-rail";
 import {
   OnboardingQuestions,
   onboardingQuestionsDone,
@@ -60,7 +59,13 @@ const STEP_INDEX: Record<Step, number> = {
 
 /** Survives a reload while a clone runs or waits on the ready screen (this tab only). */
 const SESSION_KEY = "clonyfy_onboarding";
-type Saved = { step: "generating" | "ready"; jobId?: string; outDir?: string; domain: string };
+type Saved = {
+  step: "generating" | "ready";
+  jobId?: string;
+  outDir?: string;
+  domain: string;
+  startedAt?: number;
+};
 function readSaved(): Saved | null {
   try {
     const raw = sessionStorage.getItem(SESSION_KEY);
@@ -121,6 +126,8 @@ function StartPage() {
   const [outDir, setOutDir] = useState("");
   const [progress, setProgress] = useState(0);
   const [jobStatus, setJobStatus] = useState("");
+  /** When this clone started, so the timer keeps counting across layout changes. */
+  const [startedAt, setStartedAt] = useState<number | undefined>(undefined);
   const [error, setError] = useState("");
   const [paywall, setPaywall] = useState<{ source: string; returnPath?: string } | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
@@ -166,6 +173,7 @@ function StartPage() {
       setDomain(saved.domain);
       setJobId(saved.jobId);
       if (saved.outDir) setOutDir(saved.outDir);
+      if (saved.startedAt) setStartedAt(saved.startedAt);
       setProgress(5);
       setStep("generating");
       return;
@@ -215,6 +223,8 @@ function StartPage() {
     setCloneDone(false);
     setJobStatus("running");
     setProgress(3);
+    const started = Date.now();
+    setStartedAt(started);
     setStep("generating");
     try {
       const job = await startClone({ url: target.href, maxPages: 8, depth: 2 });
@@ -224,6 +234,7 @@ function StartPage() {
         step: "generating",
         jobId: job.id,
         domain: host,
+        startedAt: started,
         ...(job.outDir ? { outDir: job.outDir } : {}),
       });
     } catch (err) {
@@ -242,7 +253,9 @@ function StartPage() {
     if (step !== "generating" || !jobId) return;
     let cancelled = false;
     const drift = window.setInterval(() => {
-      setProgress((p) => (p < 88 ? p + Math.max(0.3, (88 - p) * 0.035) : p));
+      // Clones take a few minutes: ~50% after 1 min, ~80% after 3 min, never past 88%
+      // until the server says so.
+      setProgress((p) => (p < 88 ? p + Math.max(0.02, (88 - p) * 0.006) : p));
     }, 400);
     const poll = async () => {
       try {
@@ -361,38 +374,28 @@ function StartPage() {
   return (
     <main className="dashboard-shell flow-stage relative min-h-dvh bg-background text-foreground">
       <div className="flow-grid" aria-hidden />
-      <FlowOrbit />
-      <header className="flex items-center justify-between gap-4 px-5 py-4 sm:px-8">
-        <span className="flex items-center gap-2">
+      {step === "url" && <FlowOrbit />}
+      <header className="relative z-10 flex items-center justify-between gap-4 border-b border-border/60 px-5 py-3.5 sm:px-8">
+        <span className="flex shrink-0 items-center gap-2">
           <BrandMark className="h-7 w-7" />
-          <span className="text-sm font-medium">Clonyfy</span>
+          <span className="hidden text-sm font-medium sm:inline">Clonyfy</span>
         </span>
+        <div className="flex min-w-0 justify-center">
+          <StepDots current={current} />
+        </div>
         <button
           type="button"
           onClick={() => void signOut()}
-          className="inline-flex h-9 items-center gap-1.5 rounded-full px-3 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
         >
-          <LogOut size={14} /> Log out
+          <LogOut size={14} /> <span className="hidden sm:inline">Log out</span>
         </button>
       </header>
 
-      <div className="px-5 sm:px-8 lg:hidden">
-        <StepDots current={current} />
-      </div>
-
-      <div className="mx-auto grid max-w-7xl gap-8 px-5 pb-20 pt-6 sm:px-8 lg:grid-cols-[280px_minmax(0,1fr)] lg:gap-14 lg:pt-10">
-        <aside className="hidden lg:block">
-          <div className="sticky top-[16vh]">
-            <StepRail current={current} />
-          </div>
-        </aside>
-
+      <div className="mx-auto max-w-6xl px-5 pb-20 pt-8 sm:px-8 lg:pt-12">
         <section className="min-w-0">
           {step === "url" && (
             <div className="mx-auto flex max-w-2xl flex-col items-center pt-[6vh] text-center lg:pt-[10vh]">
-              <span className="mb-5 inline-flex items-center gap-2 rounded-full border border-border px-3 py-1 text-xs text-muted-foreground">
-                <Sparkles className="h-3.5 w-3.5" /> Step 1 — paste a website
-              </span>
               <h1 className="font-display text-4xl font-semibold tracking-tight sm:text-6xl">
                 <span className="flow-title">Clone any website</span>
                 <br />
@@ -433,33 +436,57 @@ function StartPage() {
             </div>
           )}
 
-          {step === "generating" && (
-            <div className="@container">
-              <div className="mb-6 text-center lg:text-left">
-                <h1 className="font-display text-3xl font-semibold tracking-tight sm:text-4xl">
-                  {cloneDone ? "Your website is ready" : `Rebuilding ${domain || "your website"}…`}
-                </h1>
-                <p className="mt-2 text-sm text-muted-foreground">
-                  {questionsDone
-                    ? "Capturing pages, assets and layout. This usually takes under a minute."
-                    : cloneDone
-                      ? "Answer the last question to see it."
-                      : "While we rebuild it, three quick questions to personalize your experience."}
-                </p>
-              </div>
-              {!questionsDone && (
-                <div className="mx-auto mb-6 max-w-xl">
-                  <OnboardingQuestions onDone={() => setQuestionsDone(true)} />
+          {step === "generating" &&
+            (questionsDone ? (
+              <div className="@container">
+                <div className="mb-8 text-center">
+                  <h1 className="font-display text-3xl font-semibold tracking-tight sm:text-4xl">
+                    {cloneDone
+                      ? "Your website is ready"
+                      : `Rebuilding ${domain || "your website"}…`}
+                  </h1>
+                  <p className="mt-2 text-sm text-muted-foreground">
+                    Capturing pages, images, styles and animations. Larger sites take a few minutes
+                    — you can keep this tab open.
+                  </p>
                 </div>
-              )}
-              <CloneProgress
-                domain={domain || "your website"}
-                progress={progress}
-                phase="running"
-                status={jobStatus}
-              />
-            </div>
-          )}
+                <CloneProgress
+                  domain={domain || "your website"}
+                  progress={progress}
+                  phase="running"
+                  status={jobStatus}
+                  startedAt={startedAt}
+                />
+              </div>
+            ) : (
+              <div>
+                <div className="mb-8 max-w-2xl">
+                  <h1 className="font-display text-3xl font-semibold tracking-tight sm:text-4xl">
+                    {cloneDone
+                      ? "Your website is ready"
+                      : `Rebuilding ${domain || "your website"}…`}
+                  </h1>
+                  <p className="mt-2 text-sm text-muted-foreground">
+                    {cloneDone
+                      ? "Answer the last question to see it."
+                      : "This takes a few minutes. Meanwhile, three quick questions help us tailor Clonyfy to you."}
+                  </p>
+                </div>
+                <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_340px] lg:gap-8">
+                  <OnboardingQuestions onDone={() => setQuestionsDone(true)} />
+                  <aside className="lg:sticky lg:top-8">
+                    <CloneProgress
+                      domain={domain || "your website"}
+                      progress={progress}
+                      phase={cloneDone ? "done" : "running"}
+                      status={jobStatus}
+                      startedAt={startedAt}
+                      compact
+                    />
+                  </aside>
+                </div>
+              </div>
+            ))}
 
           {step === "ready" && (
             <div>

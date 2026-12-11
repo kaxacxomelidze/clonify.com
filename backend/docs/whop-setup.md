@@ -6,38 +6,55 @@ one membership per product: plans that share a product block upgrades. Set every
 
 ## 1. Products and prices
 
-Create these products in Whop. Do it in sandbox first, then in production. The annual
-prices are 45% off twelve months; the website shows them as a monthly price.
+Create these products in Whop. Do it in sandbox first, then in production. Prices are whole
+dollars (no x.99). Yearly is 45% off, rounded up to a whole monthly figure, times 12; the
+website shows it as a monthly price. These must match `PLAN_PRICES` in `server.js` and
+`frontend/src/lib/pricing.ts`, or buyers are charged a different amount than they were shown.
 
 | Product | Variant | Billing | Price | Env var |
 |---|---|---|---|---|
-| Clonyfy Starter | Monthly | renewal, every 30 days | $17.99 | `WHOP_PLAN_STARTER_MONTHLY` |
-| Clonyfy Starter | Yearly | renewal, every 365 days | $118.73 | `WHOP_PLAN_STARTER_ANNUAL` |
-| Clonyfy Growth | Monthly | renewal, every 30 days | $26.99 | `WHOP_PLAN_GROWTH_MONTHLY` |
-| Clonyfy Growth | Yearly | renewal, every 365 days | $178.13 | `WHOP_PLAN_GROWTH_ANNUAL` |
-| Clonyfy Growth | Exit offer (hidden) | see below | $161.94 first year, then $178.13/yr | `WHOP_PLAN_GROWTH_DOWNSELL` |
-| Clonyfy Pro | Monthly | renewal, every 30 days | $79.99 | `WHOP_PLAN_PRO_MONTHLY` |
-| Clonyfy Pro | Yearly | renewal, every 365 days | $527.93 | `WHOP_PLAN_PRO_ANNUAL` |
-| Extra Website Clones | One-time | one_time | $20.00 | `WHOP_PLAN_ADDON_CLONES15` |
+| Clonyfy Starter | Monthly | renewal, every 30 days | $18 | `WHOP_PLAN_STARTER_MONTHLY` |
+| Clonyfy Starter | Yearly | renewal, every 365 days | $120 | `WHOP_PLAN_STARTER_ANNUAL` |
+| Clonyfy Growth | Monthly | renewal, every 30 days | $27 | `WHOP_PLAN_GROWTH_MONTHLY` |
+| Clonyfy Growth | Yearly | renewal, every 365 days | $180 | `WHOP_PLAN_GROWTH_ANNUAL` |
+| Clonyfy Pro | Monthly | renewal, every 30 days | $80 | `WHOP_PLAN_PRO_MONTHLY` |
+| Clonyfy Pro | Yearly | renewal, every 365 days | $528 | `WHOP_PLAN_PRO_ANNUAL` |
+| Extra Website Clones | One-time | one_time | $20 | `WHOP_PLAN_ADDON_CLONES15` |
 
 If the top product is still called "Scale" in Whop, rename it to **Clonyfy Pro**: buyers see
 Whop's product name on the checkout. The old `WHOP_PLAN_SCALE_*` env names still work.
 
-### The exit offer
+### Plan + add-on in one payment
 
-The X on the paywall shows this offer: "$161.94 billed today for the first year. Renews at
-$178.13/year unless canceled."
+On checkout the buyer can add +15 website clones ($20) to Starter or Growth. Plan and
+add-on are paid in **one** Whop payment, through a second variant of the same plan:
 
-For recurring variants, Whop charges the setup price **on top of** the first renewal unless a
-free trial applies. To bill exactly $161.94 today, configure the variant like this:
+| Product | Variant | Billing | Price | Env var |
+|---|---|---|---|---|
+| Clonyfy Starter | Monthly + clones | renewal, every 30 days | `initial_price` 20, `renewal_price` 18 | `WHOP_PLAN_STARTER_MONTHLY_ADDON` |
+| Clonyfy Starter | Yearly + clones | renewal, every 365 days | `initial_price` 20, `renewal_price` 120 | `WHOP_PLAN_STARTER_ANNUAL_ADDON` |
+| Clonyfy Growth | Monthly + clones | renewal, every 30 days | `initial_price` 20, `renewal_price` 27 | `WHOP_PLAN_GROWTH_MONTHLY_ADDON` |
+| Clonyfy Growth | Yearly + clones | renewal, every 365 days | `initial_price` 20, `renewal_price` 180 | `WHOP_PLAN_GROWTH_ANNUAL_ADDON` |
 
-- `initial_price` = 161.94
-- `trial_period_days` = 365
-- `renewal_price` = 178.13
-- `billing_period` = 365
+Whop charges `initial_price` on top of the first `renewal_price` (Starter monthly: $38
+today, then $18/month). The webhook grants the +15 clones with that first payment. The
+add-on card shows only when all four are set.
 
-The backend refuses a second exit-offer purchase on the same account (`downsell_used`). The
-offer only shows when `WHOP_PLAN_GROWTH_DOWNSELL` is set.
+### The exit offer (downsell)
+
+When a visitor on the paywall tries to leave the browser tab, the paywall shows: "$90 billed
+today for the first year. Renews at $180 unless canceled." The paywall's own X only closes it.
+
+The offer is the normal Growth yearly plan with a Whop promo code applied at checkout:
+
+1. Whop → your company → Promo codes → create a code, for example `CLONYFY50`.
+2. Discount **50%**, only for the **Clonyfy Growth – Yearly** plan, applied to the **first
+   payment only** (so it renews at the full $180).
+3. Set `WHOP_DOWNSELL_PROMO=CLONYFY50` and restart the backend.
+
+The offer shows only when `WHOP_DOWNSELL_PROMO` and `WHOP_PLAN_GROWTH_ANNUAL` are set
+(`downsell_enabled` in `GET /api/public-config`). The backend refuses a second exit-offer
+purchase on the same account (`downsell_used`).
 
 ### Retired prices
 

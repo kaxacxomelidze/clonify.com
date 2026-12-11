@@ -212,6 +212,9 @@
   padding: 0 20px;
   border-bottom: 1px solid var(--border);
 }
+.dashboard-aside .dashboard-sidebar-body {
+  border-right: 1px solid var(--border);
+}
 .dashboard-sidebar-body {
   display: flex;
   flex: 1;
@@ -1452,8 +1455,8 @@
   display: flex;
   width: 100%;
   align-items: center;
-  gap: 0.85rem;
-  padding: 0.85rem 1rem;
+  gap: 0.8rem;
+  padding: 0.7rem 0.9rem;
   border-radius: 10px;
   border: 1px solid var(--border);
   background: color-mix(in srgb, var(--foreground) 2.5%, transparent);
@@ -1477,8 +1480,8 @@
 }
 .flow-option-icon {
   display: grid;
-  width: 2.1rem;
-  height: 2.1rem;
+  width: 1.9rem;
+  height: 1.9rem;
   flex: 0 0 auto;
   place-items: center;
   border-radius: 8px;
@@ -1524,33 +1527,13 @@
   opacity: 0.35;
   box-shadow: none;
 }
-.flow-rail-line {
-  position: absolute;
-  left: 0.45rem;
-  top: 0.6rem;
-  bottom: 0.6rem;
-  width: 1px;
-  background: linear-gradient(
-    to bottom,
-    color-mix(in srgb, var(--foreground) 55%, transparent),
-    color-mix(in srgb, var(--foreground) 8%, transparent) 70%
-  );
+.flow-question-in {
+  animation: flow-question-in 0.35s cubic-bezier(0.22, 1, 0.36, 1);
 }
-.flow-dot {
-  height: 0.55rem;
-  width: 0.55rem;
-  border-radius: 999px;
-  background: var(--foreground);
-  box-shadow:
-    0 0 0 4px color-mix(in srgb, var(--foreground) 14%, transparent),
-    0 0 20px color-mix(in srgb, var(--foreground) 70%, transparent);
-  animation: flow-pulse 2.4s ease-in-out infinite;
-}
-@keyframes flow-pulse {
-  50% {
-    box-shadow:
-      0 0 0 8px color-mix(in srgb, var(--foreground) 5%, transparent),
-      0 0 28px color-mix(in srgb, var(--foreground) 85%, transparent);
+@keyframes flow-question-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
   }
 }
 /* Editor side panel: the same sheen as the site's cards. */
@@ -1561,7 +1544,7 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .flow-stage::after,
-  .flow-dot,
+  .flow-question-in,
   .flow-orbit .spin,
   .flow-orbit .spin-slow {
     animation: none;

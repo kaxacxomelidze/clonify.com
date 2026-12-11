@@ -122,8 +122,9 @@ export function DashboardShell({ children }: { children: ReactNode }) {
       >
         Skip to dashboard content
       </a>
-      {/* Full-height sidebar from the top of the page; the top bar sits over the content only. */}
-      <aside className="sticky top-0 hidden h-dvh w-64 shrink-0 border-r border-border lg:block xl:w-72">
+      {/* Full-height sidebar. Its divider starts below the 72px top row, so the logo and the
+          top bar read as one continuous bar (no vertical line between them). */}
+      <aside className="dashboard-aside sticky top-0 hidden h-dvh w-64 shrink-0 lg:block xl:w-72">
         <Sidebar onSelect={setSelected} />
       </aside>
       <div className="flex min-w-0 flex-1 flex-col">

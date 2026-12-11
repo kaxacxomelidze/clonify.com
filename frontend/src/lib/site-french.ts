@@ -333,7 +333,6 @@ export const frenchCopy: Record<string, string> = {
   "Privacy Policy": "Politique de confidentialité",
   "Terms of Use": "Conditions d’utilisation",
   "Back to site": "Retour au site",
-  "A better starting point": "Un temps d’avance",
   "Good ideas deserve": "Les belles idées méritent",
   "a head start.": "une longueur d’avance.",
   "A spark of inspiration. A space to make it yours.":

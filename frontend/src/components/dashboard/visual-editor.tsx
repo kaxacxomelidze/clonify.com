@@ -3,6 +3,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -81,6 +82,7 @@ import {
   ensureFontLoaded,
   fontStack,
   friendlyName,
+  editorFrameHtml,
   htmlForSave,
   insertPlainText,
   installEditorChrome,
@@ -179,6 +181,9 @@ const DEFAULT_LAYOUT: Record<SectionKind, string> = {
 const MAX_HISTORY = 50;
 const MAX_HISTORY_CHARS = 60_000_000;
 const EDITOR_ATTR_RE = /\s(?:data-clonyfy-editor-[a-z-]+|data-cth(?![-\w]))(?:="[^"]*")?/g;
+/** Canvas-only copies of <noscript> stylesheets (see editorFrameHtml): not page source. */
+const NOSCRIPT_COPY_RE =
+  /<style\b[^>]*\sdata-clonyfy-noscript-copy(?:="")?[^>]*>[\s\S]*?<\/style>|<link\b[^>]*\sdata-clonyfy-noscript-copy(?:="")?[^>]*>/g;
 const PAGE_FONT_TARGETS =
   "h1,h2,h3,h4,h5,h6,p,a,span,li,button,label,blockquote,figcaption,small,strong,em,b,td,th,dt,dd,input,textarea,select";
 const ICON_FONT_RE = /icon|awesome|material|symbol|glyph|dashicons/i;
@@ -264,6 +269,7 @@ export function VisualEditor({
   const [routes, setRoutes] = useState<string[]>([]);
   const [route, setRoute] = useState(initialRoute);
   const [html, setHtml] = useState("");
+  const frameHtml = useMemo(() => editorFrameHtml(html), [html]);
   const [loading, setLoading] = useState(true);
   // The first open of a page may record its scroll animations on the server (~1 min, once).
   const [slowLoad, setSlowLoad] = useState(false);
@@ -1595,7 +1601,10 @@ export function VisualEditor({
         ? selectedRef.current.outerHTML
         : doc.body.innerHTML,
     );
-    return raw.replace(EDITOR_ATTR_RE, "").replace(/\scontenteditable="true"/g, "");
+    return raw
+      .replace(NOSCRIPT_COPY_RE, "")
+      .replace(EDITOR_ATTR_RE, "")
+      .replace(/\scontenteditable="true"/g, "");
   }, []);
 
   const applySource = (which: "selection" | "page", code: string) => {
@@ -2243,9 +2252,11 @@ export function VisualEditor({
                     <iframe
                       ref={iframeRef}
                       title={`Edit ${route}`}
-                      srcDoc={html}
+                      srcDoc={frameHtml}
                       onLoad={onFrameLoad}
-                      sandbox="allow-same-origin"
+                      // Scripts allowed so Safari/iOS deliver clicks to the editor; the
+                      // page's own scripts stay blocked by editorFrameHtml's policy.
+                      sandbox="allow-same-origin allow-scripts"
                       className="block border-0 bg-white"
                       style={{
                         width: deviceWidth,

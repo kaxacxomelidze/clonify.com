@@ -3,8 +3,8 @@
  *
  * The editor page carries the same Clonyfy scripts as the preview (animation runtime:
  * canvas frame playback, logo marquees, entrance animations, revived CSS loops; the
- * visibility patch), but its iframe is sandboxed without scripts so the site's code can
- * never run. This host executes exactly those scripts from the editor, against the iframe
+ * visibility patch), but a script-src 'none' policy on the canvas (editorFrameHtml) keeps
+ * the site's code from ever running. This host executes exactly those scripts from the editor, against the iframe
  * document — no re-implementation, so the canvas behaves like the preview.
  *
  * Everything the scripts change is recorded (attributes, text, added/removed nodes).
