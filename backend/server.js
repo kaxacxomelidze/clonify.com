@@ -2104,6 +2104,64 @@ async function previewMirrorIndex(outDir) {
   return entry;
 }
 
+/**
+ * Interactive preview asked for a file the clone didn't save (the site's JS loads it later).
+ * Fetch it from the original server and stream it back on the preview origin. Sending the
+ * browser to the original instead (302) fails on every site that sends
+ * Cross-Origin-Resource-Policy: same-origin — videos, images and models then never load.
+ * Private/internal addresses are refused at connect time (checked in `lookup`, so DNS
+ * can't be swapped between the check and the request). Returns false when it can't serve.
+ */
+const PREVIEW_PROXY_HOPS = 3;
+function previewProxyLookup(hostname, options, callback) {
+  if (typeof options === 'function') { callback = options; options = {}; }
+  if (isBlockedHostname(hostname)) return callback(Object.assign(new Error('blocked host'), { code: 'EBLOCKED' }));
+  dnsLookup(hostname, { all: true }).then((addrs) => {
+    const ok = addrs.filter((a) => !isPrivateIp(a.address));
+    if (!ok.length || ok.length !== addrs.length) throw Object.assign(new Error('private address'), { code: 'EBLOCKED' });
+    if (options && options.all) return callback(null, ok);
+    return callback(null, ok[0].address, ok[0].family);
+  }).catch((err) => callback(err));
+}
+function proxyPreviewMiss(req, res, absUrl, hop = 0) {
+  return new Promise((resolve) => {
+    let u;
+    try { u = new URL(absUrl); } catch { return resolve(false); }
+    if (!/^https?:$/.test(u.protocol) || hop > PREVIEW_PROXY_HOPS) return resolve(false);
+    const mod = u.protocol === 'http:' ? httpRequestPlain : httpsRequest;
+    const headers = {
+      'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36',
+      Accept: String(req.headers.accept || '*/*'),
+      Referer: `${u.origin}/`,
+    };
+    if (req.headers.range) headers.Range = String(req.headers.range);
+    const up = mod(u, { method: req.method === 'HEAD' ? 'HEAD' : 'GET', headers, lookup: previewProxyLookup, timeout: 20_000 }, (r) => {
+      const code = r.statusCode || 502;
+      if (code >= 300 && code < 400 && r.headers.location) {
+        r.resume();
+        let next;
+        try { next = new URL(r.headers.location, u).href; } catch { return resolve(false); }
+        return proxyPreviewMiss(req, res, next, hop + 1).then(resolve);
+      }
+      if (code !== 200 && code !== 206) { r.resume(); return resolve(false); }
+      const out = { 'Cache-Control': 'public, max-age=3600', 'Accept-Ranges': r.headers['accept-ranges'] || 'bytes' };
+      for (const h of ['content-type', 'content-length', 'content-range', 'last-modified', 'etag']) {
+        if (r.headers[h]) out[h.replace(/(^|-)\w/g, (m) => m.toUpperCase())] = r.headers[h];
+      }
+      res.writeHead(code, out);
+      if (req.method === 'HEAD') { r.resume(); res.end(); return resolve(true); }
+      r.pipe(res);
+      r.on('error', () => { try { res.destroy(); } catch {} });
+      res.on('close', () => { try { r.destroy(); } catch {} });
+      r.on('end', () => resolve(true));
+    });
+    up.on('timeout', () => up.destroy(Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' })));
+    up.on('error', () => { if (!res.headersSent) resolve(false); else { try { res.destroy(); } catch {} resolve(true); } });
+    req.on('close', () => { if (!res.writableEnded) up.destroy(); });
+    up.end();
+  });
+}
+
 /** Which clone a mirrored-file request belongs to (preview page Referer, else cookie). */
 function previewMirrorTarget(req) {
   const fromParams = (params) => {
@@ -5223,7 +5281,21 @@ async function handleRequest(req, res) {
         res.end(req.method === 'HEAD' ? undefined : body);
         return;
       }
-      // Not captured: fall back to the original file (CDN mirror paths → their CDN).
+      // Not captured: serve the original file through the preview origin (CORP-safe),
+      // else send the browser to it (CDN mirror paths → their CDN).
+      {
+        let originalUrl = '';
+        if (url.pathname.startsWith(PREVIEW_CDN_PREFIX)) {
+          const rest = url.pathname.slice(PREVIEW_CDN_PREFIX.length);
+          if (/^[a-z0-9.-]+(:\d+)?\//i.test(rest)) originalUrl = `https://${rest}${url.search}`;
+        } else if (index?.targetOrigin) {
+          originalUrl = `${index.targetOrigin}${url.pathname}${url.search}`;
+        }
+        // Documents (page navigations) keep the redirect; only files are streamed.
+        const isDocument = String(req.headers['sec-fetch-dest'] || '') === 'document' || String(req.headers['sec-fetch-dest'] || '') === 'iframe';
+        if (originalUrl && !isDocument && await proxyPreviewMiss(req, res, originalUrl)) return;
+        if (res.headersSent) return;
+      }
       if (url.pathname.startsWith(PREVIEW_CDN_PREFIX)) {
         const rest = url.pathname.slice(PREVIEW_CDN_PREFIX.length);
         if (/^[a-z0-9.-]+(:\d+)?\//i.test(rest)) {

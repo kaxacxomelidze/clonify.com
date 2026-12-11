@@ -2060,7 +2060,8 @@ export async function capturePage(
         if (raw.includes('${') || raw.startsWith('//')) continue;
         try {
           const u = new URL(raw, location.href);
-          if (u.origin !== location.origin) continue;
+          // Other hosts only when written out in full (filtered to known asset hosts below).
+          if (u.origin !== location.origin && !/^https:\/\//i.test(raw)) continue;
           out.add(u.href.split('#')[0]);
         } catch { /* ignore */ }
         if (out.size >= 80) return [...out];
@@ -2071,7 +2072,20 @@ export async function capturePage(
     logger.debug(`  [SCRIPT MEDIA WARN] ${(err as Error).message}`);
     return [] as string[];
   });
-  const newScriptMedia = scriptMediaUrls.filter((u) => !assetMap.has(u) && !domAssetUrls.includes(u));
+  // Cross-origin script media: only from hosts this page already loads files from (its CDN),
+  // never arbitrary third parties named in analytics/ad bundles.
+  const knownAssetHosts = new Set<string>();
+  try { knownAssetHosts.add(new URL(pageUrl).host); } catch { /* ignore */ }
+  for (const key of assetMap.keys()) {
+    try { knownAssetHosts.add(new URL(key).host); } catch { /* relative key */ }
+  }
+  for (const key of domAssetUrls) {
+    try { knownAssetHosts.add(new URL(key, pageUrl).host); } catch { /* ignore */ }
+  }
+  const newScriptMedia = scriptMediaUrls.filter((u) => {
+    if (assetMap.has(u) || domAssetUrls.includes(u)) return false;
+    try { return knownAssetHosts.has(new URL(u).host); } catch { return false; }
+  });
   if (newScriptMedia.length) {
     logger.debug(`  [SCRIPT MEDIA] ${newScriptMedia.length} media file(s) referenced only from the page's scripts`);
   }
