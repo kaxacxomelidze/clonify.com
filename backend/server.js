@@ -250,6 +250,7 @@ setInterval(() => { const now = Date.now(); for (const [k, v] of rateLimits) { i
 setInterval(async () => { try { await cleanExpiredSessions(Date.now()); } catch {} }, 3600000);
 setInterval(async () => { try { await pruneAuditLog(); } catch {} }, 3600000);
 setInterval(async () => { try { await pruneAbandonedWhopCheckouts(); } catch {} }, 3600000);
+setTimeout(async () => { try { await pruneAbandonedWhopCheckouts(); } catch {} }, 60_000);
 // Evict finished jobs older than 4 hours from memory; they remain in DB and on disk.
 setInterval(() => {
   const cutoff = Date.now() - 4 * 60 * 60 * 1000;
@@ -591,7 +592,7 @@ async function applyWhopMembership(m, { userId = null, fallbackPlan = null, fall
   if (previousMembershipId) await retireReplacedWhopMembership(user, previousMembershipId, m.id);
   if (m.checkout_configuration_id) {
     const p = pending || await getPaymentByTxId(m.checkout_configuration_id);
-    if (p && p.status === 'pending') {
+    if (p && (p.status === 'pending' || p.status === 'abandoned')) {
       await updatePaymentFields(p.id, { status: 'confirmed', processed_at: new Date().toISOString(), note: `Whop membership ${m.id}` });
     }
   }
@@ -8774,7 +8775,7 @@ async function handleRequest(req, res) {
     if (user.blocked) return await blockedUserResponse(res, user);
     // Whop 'pending' rows only mark a checkout that was opened; hide the ones never paid.
     const payments = (await getPaymentsByUser(user.id))
-      .filter((p) => !(p.method === 'whop' && p.status === 'pending'));
+      .filter((p) => !(p.method === 'whop' && (p.status === 'pending' || p.status === 'abandoned')));
     return json(res, { payments });
   }
 
@@ -9437,7 +9438,7 @@ async function handleRequest(req, res) {
     if (whopUnavailableReason()) return json(res, { error: whopUnavailableReason() }, 503);
     try {
       const pending = (await getPaymentsByUser(user.id))
-        .filter((p) => p.method === 'whop' && p.status === 'pending' && String(p.tx_id || '').startsWith('ch_'));
+        .filter((p) => p.method === 'whop' && (p.status === 'pending' || p.status === 'abandoned') && String(p.tx_id || '').startsWith('ch_'));
       if (!pending.length) return json(res, { ok: true, user: userPublic(user) });
       // Same gate as the webhook: only a settled Whop payment for this checkout counts.
       const payments = await listRecentWhopPayments();

@@ -472,12 +472,17 @@ export const getAuditLog = async (limit, offset) => {
 // forever, which is the most likely cause of an unbounded-growth Supabase
 // storage warning on a long-running install. Called on the same hourly timer
 // as session cleanup. Keeps the most recent 5000 rows.
-// Pending rows of Whop checkouts nobody finished; a late payment still finds its
-// user through the checkout metadata, so the row isn't needed after a week.
+// A Whop 'pending' row only means the checkout page was opened. Unpaid after 24h it is
+// 'abandoned' (a late payment still confirms it — see the webhook), and abandoned rows
+// go after 30 days.
 export const pruneAbandonedWhopCheckouts = async () => {
-  const cutoff = new Date(Date.now() - 7 * 864e5).toISOString();
+  const dayAgo = new Date(Date.now() - 864e5).toISOString();
+  await supabase.from('payments')
+    .update({ status: 'abandoned', note: 'Checkout opened, not paid within 24h' })
+    .eq('method', 'whop').eq('status', 'pending').lt('submitted_at', dayAgo);
+  const monthAgo = new Date(Date.now() - 30 * 864e5).toISOString();
   await supabase.from('payments').delete()
-    .eq('method', 'whop').eq('status', 'pending').lt('submitted_at', cutoff);
+    .eq('method', 'whop').eq('status', 'abandoned').lt('submitted_at', monthAgo);
 };
 
 export const pruneAuditLog = async () => {

@@ -213,6 +213,7 @@ function AdminPage() {
                     ["", "All statuses"],
                     ["confirmed", "Confirmed"],
                     ["pending", "Pending (checkout opened)"],
+                    ["abandoned", "Abandoned (not paid in 24h)"],
                     ["failed", "Failed"],
                     ["rejected", "Rejected"],
                   ],
