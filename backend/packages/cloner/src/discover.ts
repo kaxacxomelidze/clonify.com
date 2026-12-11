@@ -22,7 +22,7 @@ const HREF = /<a\b[^>]*?\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
 const NOT_MARKUP = /<script\b[\s\S]*?<\/script>|<style\b[\s\S]*?<\/style>|<!--[\s\S]*?-->|<template\b[\s\S]*?<\/template>/gi;
 /** Template leftovers ('+id+', ${x}, {{x}}) and quote characters are never real page URLs. */
 const TEMPLATE_JUNK = /['"<>`]|%27|%22|%3C|\$\{|\{\{|\+\s*\w+\s*\+/i;
-const NOT_A_PAGE = /\/(?:log-?out|sign-?out|cdn-cgi|\.well-known)(?:\/|$|\.)/i;
+const NOT_A_PAGE = /\/(?:log-?out|sign-?out|cdn-cgi|\.well-known|wp-json|wp-admin|xmlrpc\.php|wp-login\.php|feed(?:\/(?:rss2?|atom|rdf))?\/?$)(?:\/|$|\.|\?)/i;
 
 /** Same-origin page links on the start page, in document order (nav and header first). */
 async function startPageLinks(url: string): Promise<{ finalUrl: string; links: string[] }> {

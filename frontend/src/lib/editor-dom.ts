@@ -111,6 +111,34 @@ export function isEffectivelyEmpty(el: Element) {
   return visibleText(el) === "";
 }
 
+/**
+ * A click that landed on an empty layer (a shade or gradient overlay over a
+ * picture) means the picture under it. Returns that image, or null when the clicked
+ * element has content of its own or there is no media under the pointer.
+ */
+export function mediaUnderOverlay(
+  doc: Document,
+  target: Element | null,
+  x: number,
+  y: number,
+): HTMLElement | null {
+  if (target && !isEffectivelyEmpty(target)) return null;
+  // An empty link/button over a card still has an address to edit: keep it.
+  if (target?.closest("a[href],button")) return null;
+  const view = doc.defaultView;
+  if (target && view && /url\(/.test(view.getComputedStyle(target).backgroundImage || ""))
+    return null;
+  for (const node of doc.elementsFromPoint(x, y)) {
+    if (node === target) continue;
+    const media = node.tagName === "PICTURE" ? node.querySelector("img") : node;
+    if (!media || !/^(IMG|VIDEO)$/.test(media.tagName)) continue;
+    const r = media.getBoundingClientRect();
+    if (x < r.left || x > r.right || y < r.top || y > r.bottom) continue;
+    return media as HTMLElement;
+  }
+  return null;
+}
+
 function hasOwnVisual(el: Element) {
   const view = el.ownerDocument.defaultView;
   if (!view) return false;

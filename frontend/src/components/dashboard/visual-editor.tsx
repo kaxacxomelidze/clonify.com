@@ -85,6 +85,7 @@ import {
   insertPlainText,
   installEditorChrome,
   isEffectivelyEmpty,
+  mediaUnderOverlay,
   listSections,
   placeCaretAtPoint,
   pruneEmptyDescendants,
@@ -1378,7 +1379,9 @@ export function VisualEditor({
           return;
         }
         commitEditing();
-        select(target);
+        // An empty shade / gradient layer over a picture: select the picture, or
+        // "Replace image" can never be reached (qlyra.co's world image).
+        select(mediaUnderOverlay(doc, target, e.clientX, e.clientY) ?? target);
       },
       true,
     );

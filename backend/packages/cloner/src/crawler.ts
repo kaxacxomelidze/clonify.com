@@ -350,6 +350,8 @@ function linkEnqueuePriority(url: string, fromNav = false, siteLocale: string | 
   return score;
 }
 
+const WP_MACHINE_PATH = /^\/(?:(?:[^?#]*\/)?feed(?:\/(?:rss2?|atom|rdf))?\/?$|wp-json(?:\/|$)|wp-admin(?:\/|$)|wp-login\.php$|xmlrpc\.php$|wp-cron\.php$|oembed(?:\/|$))/i;
+
 function shouldSkipPageUrl(url: string, startUrl?: string, fullSite = false): boolean {
   try {
     const parsed = new URL(url);
@@ -360,6 +362,9 @@ function shouldSkipPageUrl(url: string, startUrl?: string, fullSite = false): bo
     // Machine endpoints (security.txt, apple-app-site-association, Shopify's /.well-known/ucp):
     // never pages, yet stores link them and they used up a page slot.
     if (/^\/\.well-known\//i.test(pathname)) return true;
+    // WordPress machine endpoints linked from every <head>: RSS/Atom feeds, the REST API,
+    // oEmbed, XML-RPC and the admin/login screens (mealy.fr's page list was half feeds).
+    if (WP_MACHINE_PATH.test(pathname)) return true;
     if (startUrl && shouldSkipLocaleVariant(url, startUrl, fullSite)) return true;
     return false;
   } catch {
